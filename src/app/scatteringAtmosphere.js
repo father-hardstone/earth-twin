@@ -177,7 +177,7 @@ const FRAGMENT = `
       // One 'distance from the planet' weight for the night side: the black night and the city lights are fully
       // on far out and hand over together to ordinary lighting as you come in (the lights map has no detail
       // closer than a few hundred km, so they must be gone by the time the dark side comes back).
-      float nightW = smoothstep(500.0, 4000.0, camR - R);
+      float nightW = smoothstep(300.0, 3000.0, camR - R);
       col *= mix(1.0, mix(0.12, 1.0, dayK), nightW);
       // City lights (NASA Black Marble): only on the night side, fading in through twilight, and only seen
       // from a distance (up close they would be a blurry smear of a 10 km-per-pixel map).

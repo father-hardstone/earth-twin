@@ -130,31 +130,36 @@ export function flyCameraView(viewer, target, duration) {
   });
 }
 
-/** Consistent wheel zoom toward screen center — avoids native Cesium zoom stutter bands. */
-export function applyWheelZoom(viewer, wheelDelta) {
+/**
+ * Consistent wheel zoom toward screen center — avoids native Cesium zoom stutter bands.
+ * `exact`: apply `wheelDelta` as given (120 = one notch) instead of clamping it to a notch-sized step;
+ * used by the per-frame smoothing, which feeds in small slices of a wheel movement.
+ * Returns false when nothing moved (limit reached).
+ */
+export function applyWheelZoom(viewer, wheelDelta, exact = false) {
   const delta = Number(wheelDelta);
-  if (!Number.isFinite(delta) || delta === 0) return;
+  if (!Number.isFinite(delta) || delta === 0) return false;
 
   const cam = viewer.scene.camera;
   const center = pickViewCenter(viewer.scene);
-  const steps = clamp(Math.abs(delta) / 120, 0.35, 2.5);
+  const steps = exact ? Math.abs(delta) / 120 : clamp(Math.abs(delta) / 120, 0.35, 2.5);
   const factor = Math.pow(WHEEL_ZOOM_BASE, delta > 0 ? steps : -steps);
 
   if (!center) {
     // Nothing under the view centre (looking at the sky/horizon): the globe can't be picked, so
     // the wheel used to do nothing. Dolly along the view direction instead, scaled by altitude.
     const h = cam.positionCartographic?.height;
-    if (!Number.isFinite(h)) return;
+    if (!Number.isFinite(h)) return false;
     const amount = Math.max(h, 50) * (1 - 1 / factor);
-    if (!Number.isFinite(amount)) return;
-    if (amount > 0 && h - amount < MIN_VIEW_RANGE_M * 0.5) return; // don't dive into the ground
+    if (!Number.isFinite(amount)) return false;
+    if (amount > 0 && h - amount < MIN_VIEW_RANGE_M * 0.5) return false; // don't dive into the ground
     cam.move(cam.direction, amount);
-    return;
+    return true;
   }
 
   const range = getCameraViewRange(viewer);
   const newRange = clampViewRange(range / factor);
-  if (Math.abs(newRange - range) < 0.25) return;
+  if (Math.abs(newRange - range) < (exact ? range * 1e-6 : 0.25)) return false;
 
   flyCameraView(
     viewer,
@@ -167,4 +172,5 @@ export function applyWheelZoom(viewer, wheelDelta) {
     },
     0
   );
+  return true;
 }

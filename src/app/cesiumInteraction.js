@@ -20,9 +20,19 @@ export function configureInteraction(viewer) {
 
   const handler = new Cesium.ScreenSpaceEventHandler(canvas);
 
+  // Wheel zoom is eased: each wheel event adds to a pending amount (in wheel notches) that is drained
+  // exponentially every frame, so a notch glides in over ~ZOOM_SMOOTH_MS instead of jumping in one frame.
+  // Total travel per notch is unchanged. Lower = snappier.
+  const ZOOM_SMOOTH_MS = 120;
+  let pendingZoomSteps = 0;
   const onWheel = (event) => {
     event.preventDefault();
-    applyWheelZoom(viewer, -event.deltaY);
+    const d = -event.deltaY;
+    if (!Number.isFinite(d) || d === 0) return;
+    const steps = Math.min(2.5, Math.max(0.35, Math.abs(d) / 120));
+    // Reversing direction cancels what is left of the other direction right away.
+    if (Math.sign(d) !== Math.sign(pendingZoomSteps)) pendingZoomSteps = 0;
+    pendingZoomSteps += Math.sign(d) * steps;
   };
   canvas.addEventListener('wheel', onWheel, { passive: false });
 
@@ -200,6 +210,13 @@ export function configureInteraction(viewer) {
     const takeY = small ? pendingDy : pendingDy * drain;
     pendingDx -= takeX;
     pendingDy -= takeY;
+
+    if (pendingZoomSteps !== 0) {
+      const dr = 1 - Math.exp(-dtSec / (ZOOM_SMOOTH_MS / 1000));
+      const take = Math.abs(pendingZoomSteps) < 0.01 ? pendingZoomSteps : pendingZoomSteps * dr;
+      pendingZoomSteps -= take;
+      if (!applyWheelZoom(viewer, take * 120, true)) pendingZoomSteps = 0; // at a limit: drop the rest
+    }
 
     const inLookMode = updateLookMode(camera, getHeightMeters(camera));
     if (inLookMode) {
