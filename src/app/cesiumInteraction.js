@@ -117,6 +117,35 @@ export function configureInteraction(viewer) {
   let lastMoveAt = 0;
   let lastMoveTime = 0;
 
+  // First-person look-around. Orbit-style drag (spin the planet under the camera) is right when
+  // you view the globe or look down at the map, but near the ground, looking toward the horizon or
+  // sky, its altitude-scaled sensitivity is ~zero and it moves the camera instead of turning it.
+  // There, dragging turns your head: heading/pitch about the camera, horizon kept level.
+  const LOOK_MAX_HEIGHT_M = 20_000;
+  const LOOK_ENTER_PITCH = Cesium.Math.toRadians(-25); // looking at/above this => look-around
+  const LOOK_EXIT_PITCH = Cesium.Math.toRadians(-45); // looking further down => map drag again
+  const LOOK_PITCH_LIMIT = Cesium.Math.toRadians(89);
+  let lookMode = false;
+  let pendingDx = 0; // pointer travel since the last frame, used directly in look-around
+  let pendingDy = 0;
+  const updateLookMode = (camera, height) => {
+    if (!Number.isFinite(height) || height > LOOK_MAX_HEIGHT_M) {
+      lookMode = false;
+    } else if (lookMode) {
+      if (camera.pitch < LOOK_EXIT_PITCH) lookMode = false;
+    } else if (camera.pitch > LOOK_ENTER_PITCH) {
+      lookMode = true;
+    }
+    return lookMode;
+  };
+  const applyLook = (camera, yawLeft, pitchUp) => {
+    if (!Number.isFinite(yawLeft) || !Number.isFinite(pitchUp)) return;
+    if (Math.abs(yawLeft) < 1e-12 && Math.abs(pitchUp) < 1e-12) return;
+    const heading = camera.heading - yawLeft; // turning left = heading decreases
+    const pitch = clamp(camera.pitch + pitchUp, -LOOK_PITCH_LIMIT, LOOK_PITCH_LIMIT);
+    camera.setView({ orientation: { heading, pitch, roll: 0 } });
+  };
+
   handler.setInputAction((movement) => {
     dragging = true;
     lastPos = movement?.position ? Cesium.Cartesian2.clone(movement.position) : null;
@@ -140,6 +169,8 @@ export function configureInteraction(viewer) {
       const dx = pos.x - lastPos.x;
       const dy = pos.y - lastPos.y;
 
+      pendingDx += dx;
+      pendingDy += dy;
       targetVx = dx / (dtMs / 1000);
       targetVy = dy / (dtMs / 1000);
       lastMoveTime = now;
@@ -176,9 +207,25 @@ export function configureInteraction(viewer) {
       targetVy = 0;
     }
 
-    const sensitivity = heightScaledSensitivity(camera);
-    targetYawRate = clamp(-targetVx * sensitivity, -maxRate, maxRate);
-    targetPitchRate = clamp(-targetVy * sensitivity, -maxRate, maxRate);
+    const inLookMode = updateLookMode(camera, getHeightMeters(camera));
+    if (inLookMode) {
+      // Direct 1:1 look: radians per pixel, so the world follows the cursor (drag right => the
+      // view turns left). No momentum; the camera stops when the pointer does.
+      const fovy = camera.frustum?.fovy ?? camera.frustum?.fov ?? 1;
+      const radPerPx = fovy / Math.max(1, canvas.clientHeight);
+      applyLook(camera, pendingDx * radPerPx, pendingDy * radPerPx);
+      pendingDx = 0;
+      pendingDy = 0;
+      yawRate = 0;
+      pitchRate = 0;
+      return;
+    } else {
+      pendingDx = 0;
+      pendingDy = 0;
+      const sensitivity = heightScaledSensitivity(camera);
+      targetYawRate = clamp(-targetVx * sensitivity, -maxRate, maxRate);
+      targetPitchRate = clamp(-targetVy * sensitivity, -maxRate, maxRate);
+    }
 
     const followT = expSmoothing(followPerSecond, dtSec);
     yawRate = lerp(yawRate, targetYawRate, followT);

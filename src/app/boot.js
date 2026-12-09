@@ -10,6 +10,7 @@ import { initRouter } from './router.js';
 import { initAuroraEffect } from './aurora.js';
 import { applyInteractionWeight } from './interactionWeight.js';
 import { initCesiumGlobe } from './cesiumGlobe.js';
+import { registerTileCache } from './tileCache.js';
 import { renderApiInfo } from './apiInfo.js';
 
 const DEFAULT_LANDING_VIEW = {
@@ -152,6 +153,8 @@ export async function boot() {
   } catch (e) {}
 
   const initialView = readViewFromHash();
+  // Tile cache (service worker): never blocks start-up; the globe works the same without it.
+  registerTileCache().then((cache) => { ctx.tileCache = cache; }).catch(() => {});
   await initCesiumGlobe(ctx, mapEl, initialView);
   const { map } = ctx;
 

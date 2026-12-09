@@ -58,6 +58,8 @@ export type DomRefs = {
   btnLockAxis: HTMLButtonElement;
   btnMoon: HTMLButtonElement;
   btnEarthMoon: HTMLButtonElement;
+  btnLand: HTMLButtonElement;
+  btnSunEvent: HTMLButtonElement;
   btnMoonMarker: HTMLButtonElement;
   btnZoomIn: HTMLButtonElement;
   btnZoomOut: HTMLButtonElement;
@@ -123,6 +125,8 @@ export function getDomRefs(): DomRefs {
     btnLockAxis: req('#btn-lock-axis'),
     btnMoon: req('#btn-moon'),
     btnEarthMoon: req('#btn-earth-moon'),
+    btnLand: req('#btn-land'),
+    btnSunEvent: req('#btn-sun-event'),
     btnMoonMarker: req('#btn-moon-marker'),
     btnZoomIn: req('#btn-zoom-in'),
     btnZoomOut: req('#btn-zoom-out'),

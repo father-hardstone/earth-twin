@@ -137,11 +137,22 @@ export function applyWheelZoom(viewer, wheelDelta) {
 
   const cam = viewer.scene.camera;
   const center = pickViewCenter(viewer.scene);
-  if (!center) return;
-
-  const range = getCameraViewRange(viewer);
   const steps = clamp(Math.abs(delta) / 120, 0.35, 2.5);
   const factor = Math.pow(WHEEL_ZOOM_BASE, delta > 0 ? steps : -steps);
+
+  if (!center) {
+    // Nothing under the view centre (looking at the sky/horizon): the globe can't be picked, so
+    // the wheel used to do nothing. Dolly along the view direction instead, scaled by altitude.
+    const h = cam.positionCartographic?.height;
+    if (!Number.isFinite(h)) return;
+    const amount = Math.max(h, 50) * (1 - 1 / factor);
+    if (!Number.isFinite(amount)) return;
+    if (amount > 0 && h - amount < MIN_VIEW_RANGE_M * 0.5) return; // don't dive into the ground
+    cam.move(cam.direction, amount);
+    return;
+  }
+
+  const range = getCameraViewRange(viewer);
   const newRange = clampViewRange(range / factor);
   if (Math.abs(newRange - range) < 0.25) return;
 

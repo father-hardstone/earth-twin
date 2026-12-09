@@ -429,6 +429,20 @@ export function bindUi(ctx, router) {
     setTimeout(() => { elements.status.textContent = 'Ready'; }, 2500);
   });
 
+  const runNav = async (fn, notReady) => {
+    elements.status.textContent = 'Working...';
+    let msg = notReady;
+    try {
+      msg = (await fn?.()) ?? notReady;
+    } catch (e) {
+      msg = 'Could not do that from here';
+    }
+    elements.status.textContent = msg;
+    setTimeout(() => { elements.status.textContent = 'Ready'; }, 3500);
+  };
+  elements.btnLand.addEventListener('click', () => runNav(ctx.landOnSurface, 'Globe not ready yet'));
+  elements.btnSunEvent.addEventListener('click', () => runNav(ctx.flyToSunEvent, 'Globe not ready yet'));
+
   elements.btnMoon.addEventListener('click', () => {
     const ok = ctx.locateMoon?.();
     elements.status.textContent = ok ? 'Flying to the Moon...' : 'Moon not ready yet';

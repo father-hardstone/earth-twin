@@ -11,6 +11,9 @@ export type AppContext = {
   setCartographyVisible?: ((visible: boolean) => void) | null;
   locateMoon?: (() => boolean) | null;
   showEarthMoon?: (() => boolean) | null;
+  tileCache?: { stats: () => Promise<any>; clear: () => Promise<any> } | null;
+  landOnSurface?: (() => Promise<string>) | null;
+  flyToSunEvent?: (() => Promise<string>) | null;
   toggleMoonMarker?: (() => boolean) | null;
   locationMarkers: any[];
 };
@@ -30,6 +33,8 @@ export function createAppContext(): AppContext {
     setCartographyVisible: null,
     locateMoon: null,
     showEarthMoon: null,
+    landOnSurface: null,
+    flyToSunEvent: null,
     toggleMoonMarker: null,
     locationMarkers: []
   };

@@ -56,6 +56,7 @@ function emptyState() {
     look: new Cesium.Cartesian4(0, 1, 0, 0),
     // planet limb circle in uv space: x,y centre, z radius (height units), w: valid flag
     planet: new Cesium.Cartesian4(0, 0, 0, 0),
+    sunset: 0, // 0..1: how deep into the sunset palette the sky is (sun within ~10 deg of horizon)
     visible: false
   };
 }
@@ -212,6 +213,7 @@ function compute(scene, state) {
   state.look.y = dimming;
   state.look.z = nearHorizon;
   state.look.w = limbProximity;
+  state.sunset = 1 - smoothstep(0.0, 0.17, hApp);
   state.visible = state.params.z > 0.0001;
   return state;
 }
@@ -225,6 +227,10 @@ const FRAGMENT = `
   uniform vec4 u_planet; // xy: limb circle centre (uv), z: radius (height units), w: valid
   uniform float u_aspect;
   uniform float u_discRadius; // uv-height units
+  uniform float u_sunset;     // 0..1 sunset palette strength (sun near the horizon)
+  uniform float u_paint;      // 1 = paint a fake sunset sky/warm tint; 0 = the real scattering atmosphere does it
+  uniform float u_near;       // 1 = close enough that terrain fills the view (no colour fringe), 0 = far
+  uniform float u_atmo;       // 0 = in space, 1 = at the surface (inside the air)
   uniform float u_lens;       // 0 = pure eye view, 1 = full camera lens artifacts
   uniform float u_time;
   uniform float u_heading;
@@ -248,9 +254,10 @@ const FRAGMENT = `
 
     float hApp = u_params.x;
     float squash = u_params.y;
-    float red = u_look.x;
+    float sunT = u_sunset * u_atmo;                 // sunset palette, only from inside the atmosphere
+    float red = max(u_look.x, sunT * 0.95);
     float dim = u_look.y;
-    float near = u_look.z;
+    float near = max(u_look.z, 0.55 * sunT);   // the sunset palette also gets the melt treatment
     float prox = u_look.w;
     float r = max(u_discRadius, 0.0008);
 
@@ -272,11 +279,13 @@ const FRAGMENT = `
     float skyMask = smoothstep(-r * 0.25, r * 0.25, sd);
 
     // Colour: white-yellow on top, shifting to orange-red towards the horizon.
-    vec3 white = vec3(1.0, 0.97, 0.90);
+    // Inside the atmosphere the Sun reads warm (the blue is scattered out of its light); in space it
+    // stays neutral white. Adding white light onto a blue sky would only look cyan-white.
+    vec3 white = mix(vec3(1.0, 0.97, 0.90), vec3(1.0, 0.84, 0.56), 0.9 * u_atmo);
     vec3 orange = vec3(1.0, 0.50, 0.18);
     vec3 deepRed = vec3(0.95, 0.22, 0.06);
     float lowSide = smoothstep(r * 0.6, -r * 1.6, along);          // 1 below the disc
-    float tintAmt = clamp(red * (0.35 + 0.65 * lowSide), 0.0, 1.0);
+    float tintAmt = clamp(red * (0.55 + 0.45 * lowSide), 0.0, 1.0);
     vec3 col = mix(white, mix(orange, deepRed, red * lowSide), tintAmt);
 
     // Disc: ellipse squashed along 'up' by refraction.
@@ -303,23 +312,49 @@ const FRAGMENT = `
     // Glare in screen space (the original star look): hot core, warm inner glow, soft halo.
     // The physical disc stays tiny; the glare is what the eye/camera actually sees.
     // Near the limb, refraction flattens the glare vertically and the lower half sinks into the horizon.
-    float glareDist = length(vec2(across, along / mix(1.0, max(squash, 0.4), near)));
+    float glareDist = length(vec2(across, along / (mix(1.0, max(squash, 0.4), near) * (1.0 - 0.5 * sunT))));
     float glareMask = mix(1.0, 0.4 + 0.6 * skyMask, near);
     float core = exp(-glareDist / 0.012) * glareMask;
     float innerGlow = exp(-glareDist / 0.035) * glareMask;
     float halo = exp(-glareDist / 0.09) * mix(1.0, 0.6 + 0.4 * skyMask, near);
 
+    // Sunset sky: the horizon around the Sun floods with colour. Deep red at the horizon, orange,
+    // then amber higher up, widest around the Sun and fading with distance along the horizon.
+    float skyAbove = smoothstep(0.0, 0.012, sd);
+    float bandW = 0.62;
+    float bandH = 0.22 + 0.12 * sunT;
+    float skyBand = exp(-(arc * arc) / (2.0 * bandW * bandW)) * exp(-max(sd, 0.0) / bandH) * skyAbove * sunT;
+    float bandRise = smoothstep(0.0, 0.2, sd);
+    vec3 bandCol = mix(vec3(0.88, 0.13, 0.04), vec3(1.0, 0.45, 0.14), bandRise);
+    bandCol = mix(bandCol, vec3(0.95, 0.60, 0.46), smoothstep(0.16, 0.5, sd)); // peach, not yellow: yellow over blue sky goes green
+
+    // Melt: the Sun at the horizon is dimmer, orange-red and flattened into an oval that sinks into
+    // the line, not a blown-out white star. The star look fades as the Sun touches the horizon.
+    float meltAmt = u_look.z * u_atmo;
+    float ovalD = length(vec2(across / 0.05, along / 0.02));
+    float oval = smoothstep(1.0, 0.45, ovalD) * smoothstep(-0.003, 0.004, sd);
+    vec3 ovalCol = mix(vec3(1.0, 0.50, 0.15), vec3(0.95, 0.25, 0.06), 0.5);
+
     vec3 add = vec3(0.0);
-    add += col * discMask * 9.0 * dim;                 // blinding disc (HDR)
+    add += ovalCol * oval * meltAmt * 1.5;
+    add += col * discMask * 9.0 * dim * mix(1.0, 0.35, meltAmt);                 // blinding disc (HDR)
     add += col * streak * 2.2 * dim;
     add += mix(vec3(1.0, 0.85, 0.6), orange, near) * limbFlare * 1.6;
-    add += mix(vec3(1.0), col, 0.35) * core * 3.0 * (0.6 + 0.4 * dim);
-    add += mix(vec3(1.0, 1.0, 0.98), col, 0.5) * innerGlow * 1.2;
-    add += mix(vec3(1.0, 0.92, 0.8), col, 0.5) * halo * 0.3;
+    add += mix(vec3(1.0), col, clamp(0.35 + 0.5 * sunT + 0.3 * meltAmt, 0.0, 1.0)) * core * 3.0 * (0.6 + 0.4 * dim) * mix(1.0, 0.4, meltAmt);
+    add += mix(vec3(1.0, 1.0, 0.98), col, clamp(0.5 + 0.4 * u_atmo + 0.3 * sunT, 0.0, 1.0)) * innerGlow * 1.2;
+    add += mix(vec3(1.0, 0.92, 0.8), col, 0.5 + 0.45 * u_atmo) * halo * 0.3;
     add *= vis;
 
     // ---- Camera lens layer (spikes, ghosts, ring, chromatic fringe) ----
     vec3 rgbIn = base.rgb;
+    // Warm the sky around the Sun: sunlight arrives with its blue scattered away, so the glare region
+    // should not stay sky-blue. Multiplying down blue (not just adding light) keeps it from going cyan.
+    float warmGlow = exp(-glareDist / 0.2) * vis * u_atmo;
+    rgbIn *= mix(vec3(1.0), vec3(1.0, 0.80, 0.48), clamp(warmGlow * 1.4, 0.0, 0.95) * u_paint);
+    // Replace the sky colour with sunset colour (not just add to it, which would wash out to grey).
+    rgbIn = mix(rgbIn, bandCol * 0.85, clamp(skyBand * 1.15, 0.0, 0.96) * u_paint);
+    // Deepen the upper sky toward blue at sunset (it tends to go grey-green once the blue is thinned).
+    rgbIn = mix(rgbIn, rgbIn * vec3(0.62, 0.70, 1.30), sunT * smoothstep(0.06, 0.45, sd) * 0.95 * u_paint);
     if (u_lens > 0.001) {
       float above = smoothstep(-r, r * 3.0, hApp);          // artifacts fade as the sun sets
       float lv = vis * u_lens * (0.35 + 0.65 * above);
@@ -354,7 +389,9 @@ const FRAGMENT = `
       float ring = smoothstep(0.15, 0.148, dRing) * smoothstep(0.14, 0.142, dRing);
       add += vec3(0.1, 0.2, 0.1) * (sin(dRing * 100.0) * 0.5 + 0.5) * ring * lv * 0.4;
 
-      float caMag = lv * smoothstep(0.01, 0.6, dist) * 0.006 / max(u_aspect, 0.5);
+      // The colour fringe splits R/B of whatever is on screen. Over a sharp terrain texture that
+      // reads as rainbow noise, so it fades out inside the atmosphere (kept for the space view).
+      float caMag = lv * (1.0 - u_near) * smoothstep(0.01, 0.6, dist) * 0.0018 / max(u_aspect, 0.5);
       vec2 radDir = dist > 1e-5 ? d / dist : vec2(1.0, 0.0);
       vec2 caO = radDir * caMag * vec2(1.0 / max(u_aspect, 0.001), 1.0);
       vec3 caRgb = vec3(texture(colorTexture, uv + caO).r, base.g, texture(colorTexture, uv - caO).b);
@@ -373,6 +410,7 @@ export function addPhysicalSun(viewer, onVisibilityChange, opts = {}) {
   const state = emptyState();
   const lensStrength = Number.isFinite(opts.lensStrength) ? Math.min(1, Math.max(0, opts.lensStrength)) : 1.0;
   const t0 = performance.now() / 1000;
+  const paintedSky = opts.paintedSky === false ? 0.0 : 1.0;
 
   // We draw our own sun; hide Cesium's built-in billboard.
   if (scene.sun) scene.sun.show = false;
@@ -397,6 +435,18 @@ export function addPhysicalSun(viewer, onVisibilityChange, opts = {}) {
       u_planet: () => compute(scene, state).planet,
       u_aspect: () => scene.drawingBufferWidth / (scene.drawingBufferHeight || 1),
       u_discRadius: () => SUN_ANGULAR_RADIUS * compute(scene, state).params.w,
+      u_sunset: () => compute(scene, state).sunset,
+      u_paint: () => paintedSky,
+      u_near: () => {
+        const h = scene.camera.positionCartographic?.height;
+        if (!Number.isFinite(h)) return 0;
+        const t = Math.min(1, Math.max(0, (h - 300_000) / (4_000_000 - 300_000)));
+        return 1 - t * t * (3 - 2 * t); // full effect only well away from the planet
+      },
+      u_atmo: () => {
+        const h = scene.camera.positionCartographic?.height;
+        return Number.isFinite(h) ? Math.exp(-Math.max(h, 0) / 8500) : 0;
+      },
       u_lens: () => lensStrength,
       u_time: () => performance.now() / 1000 - t0,
       u_heading: () => scene.camera.heading || 0.0

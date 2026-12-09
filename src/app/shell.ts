@@ -138,6 +138,18 @@ export function renderAppShell() {
             <circle cx="19" cy="6" r="2.6" fill="none" stroke="currentColor" stroke-width="1.6"/>
           </svg>
         </button>
+        <button id="btn-land" class="map-hud__btn" type="button" aria-label="Land on the surface" title="Land on the surface (then W/A/S/D to drive)">
+          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false">
+            <path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M12 3v11M7.5 10l4.5 4.5L16.5 10"/>
+            <path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M3 20.5h18"/>
+          </svg>
+        </button>
+        <button id="btn-sun-event" class="map-hud__btn" type="button" aria-label="Go to the nearest sunrise or sunset" title="Nearest sunrise / sunset">
+          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false">
+            <path fill="currentColor" d="M5.5 17a6.5 6.5 0 0 1 13 0z"/>
+            <path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M2 20.5h20M12 3.5v3.5M4.6 8.1l2.2 2.2M19.4 8.1l-2.2 2.2"/>
+          </svg>
+        </button>
         <button id="btn-moon" class="map-hud__btn" type="button" aria-label="Locate the Moon" title="Locate the Moon">
           <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false">
             <path fill="currentColor" d="M20.5 14.2A8.5 8.5 0 0 1 9.8 3.5a.75.75 0 0 0-1-.9A10 10 0 1 0 21.4 15.2a.75.75 0 0 0-.9-1z"/>

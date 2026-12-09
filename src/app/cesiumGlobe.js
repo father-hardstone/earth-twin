@@ -10,12 +10,16 @@ import {
 } from './cesiumUtils.js';
 import { addSunCameraLensEffect } from './sunPostProcess.js';
 import { addPhysicalSun } from './sunPhysical.js';
+import { addScatteringAtmosphere } from './scatteringAtmosphere.js';
 import { locateMoon, showEarthWithMoon } from './cesiumMoonView.js';
 import { createMoonMarker } from './moonMarker.js';
 import { loadTerrain, updateTerrainExaggeration } from './cesiumAssets.js';
 import { createHybridBuildings } from './buildingsHybrid.js';
-import { configureAtmosphere, updateSkyboxFade } from './cesiumAtmosphere.js';
+import { configureAtmosphere, createAltitudeAtmosphere, updateSkyboxFade } from './cesiumAtmosphere.js';
 import { configureInteraction, syncCameraToState } from './cesiumInteraction.js';
+import { createSurfaceControls } from './cesiumSurfaceControls.js';
+import { landOnSurface, flyToSunEvent } from './cesiumSurfaceNav.js';
+import { createEsriNoDataPolicy, createAdaptiveTileDetail } from './cesiumTileLoading.js';
 import { createSkyBox, buildSkyboxFadeSources } from './cesiumSkybox.js';
 import { createScaledMoon } from './cesiumMoon.js';
 import { addAtmosphereRim } from './atmosphereRim.js';
@@ -93,6 +97,7 @@ export async function initCesiumGlobe(ctx, containerEl, initialView) {
       new Cesium.UrlTemplateImageryProvider({
         url: ESRI_WORLD_IMAGERY_TILES[0],
         maximumLevel: 19,
+        tileDiscardPolicy: createEsriNoDataPolicy(),
         credit: new Cesium.Credit('Imagery © Esri, Maxar, Earthstar Geographics')
       })
     ),
@@ -105,13 +110,28 @@ export async function initCesiumGlobe(ctx, containerEl, initialView) {
 
   // Performance & Quality Optimization Pipeline
   viewer.resolutionScale = window.devicePixelRatio || 1.0; 
-  viewer.scene.globe.maximumScreenSpaceError = 2.5; // Balanced for 3060 clarity vs performance
+  // Tile detail is driven by createAdaptiveTileDetail (below): crisp at rest, coarser while moving.
+  viewer.scene.globe.maximumScreenSpaceError = 2.0;
   viewer.scene.globe.preloadAncestors = true; // Surface textures load first
-  viewer.scene.globe.tileCacheSize = 1024; // High cache for smooth fly-bys
+  viewer.scene.globe.tileCacheSize = 512; // Enough for fly-bys without hoarding GPU memory
   viewer.scene.globe.depthTestAgainstTerrain = true;
 
   // Interaction & Controls Setup
   const cleanupInteraction = configureInteraction(viewer);
+  const surfaceControls = createSurfaceControls(viewer, {
+    onModeChange: (surface) => {
+      const status = ctx.elements?.status;
+      if (!status) return;
+      status.textContent = surface
+        ? 'Surface mode: W/A/S/D move, Q/E down/up, Shift fast, drag to look'
+        : 'Orbit mode';
+      window.setTimeout(() => {
+        if (status.textContent.startsWith('Surface mode') || status.textContent === 'Orbit mode') {
+          status.textContent = 'Ready';
+        }
+      }, 4000);
+    }
+  });
   const cartography = configureCesiumCartography(viewer);
   // Expose a hook for shared UI logic (scene.js) to toggle cartography.
   ctx.setCartographyVisible = cartography?.setVisible;
@@ -142,8 +162,7 @@ export async function initCesiumGlobe(ctx, containerEl, initialView) {
   viewer.resolutionScale = 1.0; 
   viewer.scene.msaaSamples = 1; // Disabled per user request
   viewer.scene.postProcessStages.fxaa.enabled = false; // Disabled per user request
-  viewer.scene.globe.maximumScreenSpaceError = 1.0;
-  viewer.scene.globe.tileCacheSize = 256;
+  const adaptiveTiles = createAdaptiveTileDetail(viewer);
 
   // Lighting & Sun
   viewer.clock.currentTime = Cesium.JulianDate.now();
@@ -181,6 +200,8 @@ export async function initCesiumGlobe(ctx, containerEl, initialView) {
   moon.primitive.show = true;
   ctx.locateMoon = () => locateMoon(ctx, viewer, moon.primitive);
   ctx.showEarthMoon = () => showEarthWithMoon(ctx, viewer, moon.primitive);
+  ctx.landOnSurface = () => landOnSurface(viewer);
+  ctx.flyToSunEvent = () => flyToSunEvent(viewer);
   const moonMarker = createMoonMarker(
     viewer,
     containerEl,
@@ -191,6 +212,9 @@ export async function initCesiumGlobe(ctx, containerEl, initialView) {
   viewer.scene.preRender.addEventListener((scene, time) => {
     if (moon.primitive.show) {
       moon._updateModelMatrix(time);
+      try {
+        moon._updateAtmosphere(scene.frameState);
+      } catch (e) {}
     }
   });
   // Natural Palette: Improved horizon fade to remove "plastic" feel
@@ -201,6 +225,12 @@ export async function initCesiumGlobe(ctx, containerEl, initialView) {
     anisotropy: 0.85 // Reduced anisotropy for a more natural horizon glow
   });
   
+  createAltitudeAtmosphere(viewer, {
+    thicknessScale: ATMOSPHERE_THICKNESS_SCALE,
+    mie: new Cesium.Cartesian3(25e-6, 25e-6, 25e-6),
+    anisotropy: 0.85,
+    saturationShift: ATMOSPHERE_SATURATION_SHIFT
+  });
   viewer.scene.skyAtmosphere.brightnessShift = ATMOSPHERE_BRIGHTNESS_SHIFT;
   viewer.scene.skyAtmosphere.saturationShift = ATMOSPHERE_SATURATION_SHIFT;
   viewer.scene.skyAtmosphere.hueShift = ATMOSPHERE_HUE_SHIFT;
@@ -260,6 +290,9 @@ export async function initCesiumGlobe(ctx, containerEl, initialView) {
         moon.primitive.show = true;
       }
     };
+    // Our own sun-aware scattering atmosphere (must run before the sun stage so the Sun's glare
+    // is drawn on top of the sky).
+    const scattering = addScatteringAtmosphere(viewer, {});
     // 'both' (default): refracted, glaring physical sun + a camera lens layer (spikes, ghosts).
     // 'physical': eye view only. 'lens': the legacy lens-flare-only look.
     const sunMode = viewSettings?.sunMode;
@@ -267,7 +300,7 @@ export async function initCesiumGlobe(ctx, containerEl, initialView) {
       addSunCameraLensEffect(viewer, lensTime0, onSunVisible);
     } else {
       const lensStrength = sunMode === 'physical' ? 0 : (viewSettings?.sunLensStrength ?? 1.0);
-      addPhysicalSun(viewer, onSunVisible, { lensStrength });
+      addPhysicalSun(viewer, onSunVisible, { lensStrength, paintedSky: false });
     }
   } catch (e) {
     console.warn('Could not add sun camera lens stage:', e);
@@ -366,7 +399,22 @@ export async function initCesiumGlobe(ctx, containerEl, initialView) {
       }
     } catch (e) {}
 
-    const keepDark = raysVisible || (now - lastRaysVisibleAt) < SKYBOX_BRIGHT_HOLD_MS;
+    // Stars are washed out by a daylit sky: hide the starfield when looking through daylit air.
+    let daylitSky = false;
+    try {
+      const camPos = viewer.camera.positionWC;
+      const r = Cesium.Cartesian3.magnitude(camPos);
+      const sunPos = viewer.scene.context.uniformState.sunPositionWC;
+      if (r > 1 && Cesium.Cartesian3.magnitude(sunPos) > 1) {
+        const density = Math.exp(-Math.max(0, r - 6371000) / 8500);
+        const sunElev = Cesium.Cartesian3.dot(
+          Cesium.Cartesian3.divideByScalar(camPos, r, new Cesium.Cartesian3()),
+          Cesium.Cartesian3.normalize(sunPos, new Cesium.Cartesian3())
+        );
+        daylitSky = density * Cesium.Math.clamp(sunElev * 3 + 0.5, 0, 1) > 0.35;
+      }
+    } catch (e) {}
+    const keepDark = raysVisible || daylitSky || (now - lastRaysVisibleAt) < SKYBOX_BRIGHT_HOLD_MS;
     skyboxFadeTarget = keepDark ? 0.0 : 1.0;
     const fadeSpeed = skyboxFadeTarget < skyboxFade ? SKYBOX_FADE_OUT_SPEED : SKYBOX_FADE_IN_SPEED;
     const step = Math.max(0.01, fadeSpeed / 60);
@@ -457,6 +505,12 @@ export async function initCesiumGlobe(ctx, containerEl, initialView) {
     } catch (e) {}
     try {
       cleanupInteraction?.();
+    } catch (e) {}
+    try {
+      surfaceControls.destroy();
+    } catch (e) {}
+    try {
+      adaptiveTiles.destroy();
     } catch (e) {}
     try {
       cartography?.destroy?.();
