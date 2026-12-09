@@ -61,7 +61,13 @@ export function addAtmosphereRim(viewer, opts = {}) {
   let lastScale = 0;
   scene.preRender.addEventListener(() => {
     const height = scene.camera.positionCartographic?.height;
-    const s = Number.isFinite(height) && height > growAboveMeters ? atmosphereScale : 1.0 + offset;
+    // Only needed from high up (to hide the Moon/Sun behind the planet's glow). Lower down the globe itself
+    // hides what is behind it, and this invisible shell would write depth beyond the true horizon: our
+    // atmosphere stage reads depth as ground, so the empty ring between the sea's edge and the shell came out
+    // as a dark band (and hid distant mountains) whenever you looked toward the horizon.
+    const high = Number.isFinite(height) && height > growAboveMeters;
+    occluder.show = high;
+    const s = high ? atmosphereScale : 1.0 + offset;
     if (s === lastScale) return;
     lastScale = s;
     Cesium.Matrix4.fromScale(Cesium.Cartesian3.fromElements(s, s, s, scaleScratch), occluder.modelMatrix);
