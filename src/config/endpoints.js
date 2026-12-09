@@ -11,6 +11,14 @@ export const ESRI_WORLD_IMAGERY_TILES = [
   'https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'
 ];
 
+/**
+ * NASA GIBS VIIRS true-colour in the native polar stereographic grids (EPSG:3413 Arctic, EPSG:3031
+ * Antarctic), 250 m. Covers both poles, which Web Mercator imagery (Esri) cannot show beyond about
+ * 85 degrees of latitude.
+ */
+export const GIBS_POLAR_VIIRS_TILES =
+  'https://gibs.earthdata.nasa.gov/wmts/epsg{epsg}/best/VIIRS_SNPP_CorrectedReflectance_TrueColor/default/{date}/250m/{z}/{row}/{col}.jpeg';
+
 export const AWS_TERRARIUM_TILES = [
   'https://elevation-tiles-prod.s3.amazonaws.com/terrarium/{z}/{x}/{y}.png'
 ];

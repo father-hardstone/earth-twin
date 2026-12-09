@@ -29,26 +29,20 @@ export function configureInteraction(viewer) {
   let dragging = false;
   let lastPos = null;
 
-  // Target pointer velocity (px/s).
-  let targetVx = 0;
-  let targetVy = 0;
+  // Orbit drag is 1:1 "grab the globe": the angle turned per pixel is the angle one pixel subtends
+  // at the ground (distance to the ground / planet radius), so the point under the cursor follows the
+  // cursor at any altitude. On release the globe coasts at the recent drag speed and eases to a stop.
+  const EARTH_RADIUS_M = 6378137;
+  const COAST_DECAY_PER_SECOND = 3.2; // lower = glides longer
+  const VELOCITY_WINDOW_MS = 90; // drag speed is averaged over this window (rejects event jitter)
+  const COAST_STALE_MS = 70; // pointer idle this long before release => no coast
+  const MAX_RATE = 6.0; // rad/s safety cap
+  const MAX_STEP_RAD = 0.6; // per-frame cap against event spikes
 
-  // Target angular velocity (rad/s), derived from pointer velocity and height scaling.
-  let targetYawRate = 0;
-  let targetPitchRate = 0;
-
-  // Smoothed angular velocity (rad/s) we actually apply.
+  // Recent pointer samples: {t, yaw, pitch} angles already applied.
+  const samples = [];
   let yawRate = 0;
   let pitchRate = 0;
-
-  // Tuning (frame-rate independent)
-  const baseSensitivity = 0.0026; // radians per (pixel/sec) at reference height
-  const dampingPerSecond = 7.0; // higher = stops sooner
-  const followPerSecond = 16.0; // higher = tighter follow while dragging
-  const maxRate = 8.0; // rad/s safety cap against event spikes
-  const settleMoveMs = 60; // if mouse stops moving while held, target goes to 0
-
-  const lerp = (a, b, t) => a + (b - a) * t;
 
   const applyRotation = (camera, yaw, pitch) => {
     if (!Number.isFinite(yaw) || !Number.isFinite(pitch)) return;
@@ -91,7 +85,6 @@ export function configureInteraction(viewer) {
   };
 
   const clamp = (n, a, b) => Math.max(a, Math.min(b, n));
-  const expSmoothing = (perSecond, dtSec) => 1 - Math.exp(-perSecond * dtSec);
 
   const getHeightMeters = (camera) => {
     const h = camera?.positionCartographic?.height;
@@ -103,19 +96,19 @@ export function configureInteraction(viewer) {
     }
   };
 
-  const heightScaledSensitivity = (camera) => {
-    // Slow down as we zoom in (lower camera height), speed up slightly when far out.
+  // Radians of globe rotation per screen pixel so the ground under the cursor tracks it.
+  const orbitRadiansPerPixel = (camera, viewportHeightPx) => {
     const h = getHeightMeters(camera);
-    if (!Number.isFinite(h)) return baseSensitivity;
-
-    const refH = 32_000_000; // meters: around where baseSensitivity feels right
-    const t = Math.max(0, h / refH);
-    const scale = clamp(Math.pow(t, 0.85), 0.0002, 1.15);
-    return baseSensitivity * scale;
+    if (!Number.isFinite(h)) return 0;
+    const fovy = camera.frustum?.fovy ?? camera.frustum?.fov ?? 1;
+    const pxAngle = fovy / Math.max(1, viewportHeightPx); // radians one pixel subtends
+    // Distance along the view ray to the ground (longer when looking obliquely).
+    const sinDown = clamp(-Math.sin(camera.pitch), 0.35, 1);
+    const groundDist = Math.max(2, h) / sinDown;
+    return (pxAngle * groundDist) / EARTH_RADIUS_M;
   };
 
   let lastMoveAt = 0;
-  let lastMoveTime = 0;
 
   // First-person look-around. Orbit-style drag (spin the planet under the camera) is right when
   // you view the globe or look down at the map, but near the ground, looking toward the horizon or
@@ -149,12 +142,10 @@ export function configureInteraction(viewer) {
   handler.setInputAction((movement) => {
     dragging = true;
     lastPos = movement?.position ? Cesium.Cartesian2.clone(movement.position) : null;
-    targetVx = 0;
-    targetVy = 0;
-    targetYawRate = 0;
-    targetPitchRate = 0;
-    lastMoveTime = performance.now();
-    lastMoveAt = lastMoveTime;
+    yawRate = 0; // grabbing the globe stops any coasting
+    pitchRate = 0;
+    samples.length = 0;
+    lastMoveAt = performance.now();
   }, Cesium.ScreenSpaceEventType.LEFT_DOWN);
 
   handler.setInputAction((movement) => {
@@ -163,18 +154,9 @@ export function configureInteraction(viewer) {
     if (!pos) return;
 
     if (lastPos) {
-      // Track mouse velocity (px/s) instead of absolute position or per-event delta.
-      const now = performance.now();
-      const dtMs = Math.max(1, now - lastMoveTime);
-      const dx = pos.x - lastPos.x;
-      const dy = pos.y - lastPos.y;
-
-      pendingDx += dx;
-      pendingDy += dy;
-      targetVx = dx / (dtMs / 1000);
-      targetVy = dy / (dtMs / 1000);
-      lastMoveTime = now;
-      lastMoveAt = now;
+      pendingDx += pos.x - lastPos.x;
+      pendingDy += pos.y - lastPos.y;
+      lastMoveAt = performance.now();
     }
     lastPos = Cesium.Cartesian2.clone(pos);
   }, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
@@ -182,10 +164,19 @@ export function configureInteraction(viewer) {
   handler.setInputAction(() => {
     dragging = false;
     lastPos = null;
-    targetVx = 0;
-    targetVy = 0;
-    targetYawRate = 0;
-    targetPitchRate = 0;
+    // Coast at the average angular speed over the last VELOCITY_WINDOW_MS, unless the pointer rested.
+    const now = performance.now();
+    yawRate = 0;
+    pitchRate = 0;
+    if (now - lastMoveAt <= COAST_STALE_MS && !lookMode) {
+      const recent = samples.filter((q) => now - q.t <= VELOCITY_WINDOW_MS);
+      if (recent.length) {
+        const span = Math.max(16, now - recent[0].t) / 1000;
+        yawRate = clamp(recent.reduce((a, q) => a + q.yaw, 0) / span, -MAX_RATE, MAX_RATE);
+        pitchRate = clamp(recent.reduce((a, q) => a + q.pitch, 0) / span, -MAX_RATE, MAX_RATE);
+      }
+    }
+    samples.length = 0;
   }, Cesium.ScreenSpaceEventType.LEFT_UP);
 
   // Momentum + smoothing loop
@@ -201,12 +192,6 @@ export function configureInteraction(viewer) {
     const dtSec = Math.max(0.001, Math.min(0.05, (now - lastFrameAt) / 1000));
     lastFrameAt = now;
 
-    // If the user is holding LMB but stopped moving, stop feeding non-zero targets.
-    if (dragging && now - lastMoveAt > settleMoveMs) {
-      targetVx = 0;
-      targetVy = 0;
-    }
-
     const inLookMode = updateLookMode(camera, getHeightMeters(camera));
     if (inLookMode) {
       // Direct 1:1 look: radians per pixel, so the world follows the cursor (drag right => the
@@ -219,30 +204,35 @@ export function configureInteraction(viewer) {
       yawRate = 0;
       pitchRate = 0;
       return;
-    } else {
-      pendingDx = 0;
-      pendingDy = 0;
-      const sensitivity = heightScaledSensitivity(camera);
-      targetYawRate = clamp(-targetVx * sensitivity, -maxRate, maxRate);
-      targetPitchRate = clamp(-targetVy * sensitivity, -maxRate, maxRate);
     }
 
-    const followT = expSmoothing(followPerSecond, dtSec);
-    yawRate = lerp(yawRate, targetYawRate, followT);
-    pitchRate = lerp(pitchRate, targetPitchRate, followT);
+    if (dragging) {
+      const radPerPx = orbitRadiansPerPixel(camera, canvas.clientHeight);
+      const yaw = clamp(-pendingDx * radPerPx, -MAX_STEP_RAD, MAX_STEP_RAD);
+      const pitch = clamp(-pendingDy * radPerPx, -MAX_STEP_RAD, MAX_STEP_RAD);
+      pendingDx = 0;
+      pendingDy = 0;
+      if (yaw !== 0 || pitch !== 0) {
+        applyRotation(camera, yaw, pitch);
+        samples.push({ t: now, yaw, pitch });
+        if (samples.length > 32) samples.shift();
+      }
+      return;
+    }
 
-    // Exponential damping for consistent feel across frame rates.
-    const damp = Math.exp(-dampingPerSecond * dtSec);
+    pendingDx = 0;
+    pendingDy = 0;
+    if (yawRate === 0 && pitchRate === 0) return;
+    // Coast: exponential ease-out, frame-rate independent.
+    const damp = Math.exp(-COAST_DECAY_PER_SECOND * dtSec);
     yawRate *= damp;
     pitchRate *= damp;
-
-    if (Math.abs(yawRate) < 1e-5) yawRate = 0;
-    if (Math.abs(pitchRate) < 1e-5) pitchRate = 0;
-
-    // Integrate angular velocity => angle per frame. Allow infinite stacking by never clamping angles.
-    const yaw = yawRate * dtSec;
-    const pitch = pitchRate * dtSec;
-    applyRotation(camera, yaw, pitch);
+    if (Math.abs(yawRate) < 2e-4 && Math.abs(pitchRate) < 2e-4) {
+      yawRate = 0;
+      pitchRate = 0;
+      return;
+    }
+    applyRotation(camera, yawRate * dtSec, pitchRate * dtSec);
   });
 
   // Best-effort cleanup hook for callers that want it.

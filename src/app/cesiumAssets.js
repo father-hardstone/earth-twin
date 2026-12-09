@@ -1,4 +1,5 @@
 import * as Cesium from 'cesium';
+import { createTerrariumTerrainProvider } from './terrariumTerrain.js';
 
 const ION_TOKEN = import.meta.env?.VITE_CESIUM_ION_TOKEN;
 if (ION_TOKEN) {
@@ -6,22 +7,23 @@ if (ION_TOKEN) {
 }
 
 /**
- * Cesium World Terrain is only available through Cesium ion. Without a token we keep
- * the flat ellipsoid instead of firing requests that are guaranteed to 401.
+ * Terrain source: Cesium World Terrain when a Cesium ion token is configured (it needs one),
+ * otherwise (or if that fails) the free AWS Terrain Tiles, resampled to the globe's geographic tiling
+ * (see terrariumTerrain.js). Either way the globe has real relief.
  */
 export async function loadTerrain(viewer, waterMaskEnabled = true) {
-  if (!ION_TOKEN) {
-    viewer.terrainProvider = new Cesium.EllipsoidTerrainProvider();
-    return;
+  if (ION_TOKEN) {
+    try {
+      viewer.terrainProvider = await Cesium.CesiumTerrainProvider.fromIonAssetId(1, {
+        requestVertexNormals: true,
+        requestWaterMask: waterMaskEnabled
+      });
+      return;
+    } catch (e) {
+      console.warn('Cesium World Terrain failed, using AWS Terrain Tiles:', e);
+    }
   }
-  try {
-    viewer.terrainProvider = await Cesium.CesiumTerrainProvider.fromIonAssetId(1, {
-      requestVertexNormals: true,
-      requestWaterMask: waterMaskEnabled
-    });
-  } catch (e) {
-    console.warn('Terrain load failed:', e);
-  }
+  viewer.terrainProvider = createTerrariumTerrainProvider();
 }
 
 export function updateTerrainExaggeration(viewer, exaggeration) {

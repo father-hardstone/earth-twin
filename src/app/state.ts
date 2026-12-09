@@ -38,7 +38,7 @@ export function createAppState(): AppState {
     projection: 'globe',
     lighting: 'day',
     realtimeLightingEnabled: false,
-    terrainEnabled: false,
+    terrainEnabled: true,
     buildingsEnabled: false,
     waterMaskEnabled: false,
     terrainExaggeration: 1.15,

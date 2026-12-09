@@ -21,7 +21,8 @@ const TILE_HOSTS = [
   /^elevation-tiles-prod\.s3\.amazonaws\.com$/,
   /^[abc]\.tile\.openstreetmap\.org$/,
   /^([abcd]\.)?basemaps\.cartocdn\.com$/,
-  /^tiles\.openfreemap\.org$/
+  /^tiles\.openfreemap\.org$/,
+  /^gibs\.earthdata\.nasa\.gov$/
 ];
 // .../tile/{z}/{y}/{x}  or  .../{z}/{x}/{y}[.png|.jpg|.pbf|.webp|.mvt]
 const TILE_PATH = /\/(tile\/)?\d{1,2}\/\d+\/\d+(\.\w{2,5})?$/;

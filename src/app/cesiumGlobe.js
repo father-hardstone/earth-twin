@@ -27,6 +27,7 @@ import { addHybridCloudLayers } from './cloudsHybrid.js';
 import { createMapAdapter } from './cesiumAdapter.js';
 import { configureCesiumCartography } from './cesiumCartography.js';
 import { ESRI_WORLD_IMAGERY_TILES } from '../config/endpoints.js';
+import { addPolarCaps } from './polarCaps.js';
 
 // Import skybox images to let Vite handle the paths/loading
 import skyPX from '../assets/images/skybox_1/px.jpg';
@@ -93,16 +94,21 @@ export async function initCesiumGlobe(ctx, containerEl, initialView) {
     vrButton: false,
     // Explicit base imagery: the default (Cesium ion / Bing) needs a valid ion token,
     // and without one the base layer never becomes ready so the globe never draws.
+    // Esri is Web Mercator: it ends near 85 degrees. Clip it there; the polar-cap layers (below) take over.
     baseLayer: new Cesium.ImageryLayer(
       new Cesium.UrlTemplateImageryProvider({
         url: ESRI_WORLD_IMAGERY_TILES[0],
         maximumLevel: 19,
         tileDiscardPolicy: createEsriNoDataPolicy(),
         credit: new Cesium.Credit('Imagery © Esri, Maxar, Earthstar Geographics')
-      })
+      }),
+      { rectangle: Cesium.Rectangle.fromDegrees(-180, -84.9, 180, 84.9) }
     ),
     globe: new Cesium.Globe(Cesium.Ellipsoid.WGS84)
   });
+
+  // Polar caps (Esri has no imagery past ~85 degrees): NASA VIIRS, faded in under Esri's edge.
+  addPolarCaps(viewer);
 
   // Use a resilient render loop: Cesium's default loop stops permanently on a single render error.
   // We want to survive transient 0x0 canvas frames (which can happen during layout/fullscreen changes).
