@@ -34,13 +34,16 @@ export function configureInteraction(viewer) {
   // cursor at any altitude. On release the globe coasts at the recent drag speed and eases to a stop.
   const EARTH_RADIUS_M = 6378137;
   const COAST_DECAY_PER_SECOND = 3.2; // lower = glides longer
-  const VELOCITY_WINDOW_MS = 90; // drag speed is averaged over this window (rejects event jitter)
   const COAST_STALE_MS = 70; // pointer idle this long before release => no coast
   const MAX_RATE = 6.0; // rad/s safety cap
   const MAX_STEP_RAD = 0.6; // per-frame cap against event spikes
 
-  // Recent pointer samples: {t, yaw, pitch} angles already applied.
-  const samples = [];
+  // Pointer travel is not applied raw: it goes into a small buffer that is drained with exponential
+  // easing, so tiny stops and starts of the hand are absorbed instead of showing as jitter. Total
+  // travel is unchanged (still 1:1); it just arrives ~SMOOTH_TIME_MS late. Lower = tighter.
+  const SMOOTH_TIME_MS = 55;
+  let emaYawRate = 0; // smoothed applied angular speed while dragging (rad/s), seeds the coast
+  let emaPitchRate = 0;
   let yawRate = 0;
   let pitchRate = 0;
 
@@ -144,7 +147,10 @@ export function configureInteraction(viewer) {
     lastPos = movement?.position ? Cesium.Cartesian2.clone(movement.position) : null;
     yawRate = 0; // grabbing the globe stops any coasting
     pitchRate = 0;
-    samples.length = 0;
+    emaYawRate = 0;
+    emaPitchRate = 0;
+    pendingDx = 0;
+    pendingDy = 0;
     lastMoveAt = performance.now();
   }, Cesium.ScreenSpaceEventType.LEFT_DOWN);
 
@@ -164,19 +170,14 @@ export function configureInteraction(viewer) {
   handler.setInputAction(() => {
     dragging = false;
     lastPos = null;
-    // Coast at the average angular speed over the last VELOCITY_WINDOW_MS, unless the pointer rested.
+    // Coast at the smoothed drag speed, unless the pointer had already come to rest.
     const now = performance.now();
     yawRate = 0;
     pitchRate = 0;
     if (now - lastMoveAt <= COAST_STALE_MS && !lookMode) {
-      const recent = samples.filter((q) => now - q.t <= VELOCITY_WINDOW_MS);
-      if (recent.length) {
-        const span = Math.max(16, now - recent[0].t) / 1000;
-        yawRate = clamp(recent.reduce((a, q) => a + q.yaw, 0) / span, -MAX_RATE, MAX_RATE);
-        pitchRate = clamp(recent.reduce((a, q) => a + q.pitch, 0) / span, -MAX_RATE, MAX_RATE);
-      }
+      yawRate = clamp(emaYawRate, -MAX_RATE, MAX_RATE);
+      pitchRate = clamp(emaPitchRate, -MAX_RATE, MAX_RATE);
     }
-    samples.length = 0;
   }, Cesium.ScreenSpaceEventType.LEFT_UP);
 
   // Momentum + smoothing loop
@@ -192,47 +193,47 @@ export function configureInteraction(viewer) {
     const dtSec = Math.max(0.001, Math.min(0.05, (now - lastFrameAt) / 1000));
     lastFrameAt = now;
 
+    // Drain the pointer buffer: a fraction per frame (frame-rate independent), all of it once tiny.
+    const drain = 1 - Math.exp(-dtSec / (SMOOTH_TIME_MS / 1000));
+    const small = Math.abs(pendingDx) + Math.abs(pendingDy) < 0.05;
+    const takeX = small ? pendingDx : pendingDx * drain;
+    const takeY = small ? pendingDy : pendingDy * drain;
+    pendingDx -= takeX;
+    pendingDy -= takeY;
+
     const inLookMode = updateLookMode(camera, getHeightMeters(camera));
     if (inLookMode) {
-      // Direct 1:1 look: radians per pixel, so the world follows the cursor (drag right => the
-      // view turns left). No momentum; the camera stops when the pointer does.
+      // 1:1 look: radians per pixel, so the world follows the cursor (drag right => the view turns
+      // left). No momentum; the camera stops when the (smoothed) pointer does.
       const fovy = camera.frustum?.fovy ?? camera.frustum?.fov ?? 1;
       const radPerPx = fovy / Math.max(1, canvas.clientHeight);
-      applyLook(camera, pendingDx * radPerPx, pendingDy * radPerPx);
-      pendingDx = 0;
-      pendingDy = 0;
+      applyLook(camera, takeX * radPerPx, takeY * radPerPx);
       yawRate = 0;
       pitchRate = 0;
       return;
     }
+
+    const radPerPx = orbitRadiansPerPixel(camera, canvas.clientHeight);
+    let yaw = clamp(-takeX * radPerPx, -MAX_STEP_RAD, MAX_STEP_RAD);
+    let pitch = clamp(-takeY * radPerPx, -MAX_STEP_RAD, MAX_STEP_RAD);
 
     if (dragging) {
-      const radPerPx = orbitRadiansPerPixel(camera, canvas.clientHeight);
-      const yaw = clamp(-pendingDx * radPerPx, -MAX_STEP_RAD, MAX_STEP_RAD);
-      const pitch = clamp(-pendingDy * radPerPx, -MAX_STEP_RAD, MAX_STEP_RAD);
-      pendingDx = 0;
-      pendingDy = 0;
-      if (yaw !== 0 || pitch !== 0) {
-        applyRotation(camera, yaw, pitch);
-        samples.push({ t: now, yaw, pitch });
-        if (samples.length > 32) samples.shift();
+      const k = 1 - Math.exp(-18 * dtSec);
+      emaYawRate += (yaw / dtSec - emaYawRate) * k;
+      emaPitchRate += (pitch / dtSec - emaPitchRate) * k;
+    } else if (yawRate !== 0 || pitchRate !== 0) {
+      // Coast: exponential ease-out, frame-rate independent (any buffered travel still drains too).
+      const damp = Math.exp(-COAST_DECAY_PER_SECOND * dtSec);
+      yawRate *= damp;
+      pitchRate *= damp;
+      if (Math.abs(yawRate) < 2e-4 && Math.abs(pitchRate) < 2e-4) {
+        yawRate = 0;
+        pitchRate = 0;
       }
-      return;
+      yaw += yawRate * dtSec;
+      pitch += pitchRate * dtSec;
     }
-
-    pendingDx = 0;
-    pendingDy = 0;
-    if (yawRate === 0 && pitchRate === 0) return;
-    // Coast: exponential ease-out, frame-rate independent.
-    const damp = Math.exp(-COAST_DECAY_PER_SECOND * dtSec);
-    yawRate *= damp;
-    pitchRate *= damp;
-    if (Math.abs(yawRate) < 2e-4 && Math.abs(pitchRate) < 2e-4) {
-      yawRate = 0;
-      pitchRate = 0;
-      return;
-    }
-    applyRotation(camera, yawRate * dtSec, pitchRate * dtSec);
+    if (yaw !== 0 || pitch !== 0) applyRotation(camera, yaw, pitch);
   });
 
   // Best-effort cleanup hook for callers that want it.

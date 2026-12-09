@@ -19,6 +19,13 @@ export const ESRI_WORLD_IMAGERY_TILES = [
 export const GIBS_POLAR_VIIRS_TILES =
   'https://gibs.earthdata.nasa.gov/wmts/epsg{epsg}/best/VIIRS_SNPP_CorrectedReflectance_TrueColor/default/{date}/250m/{z}/{row}/{col}.jpeg';
 
+/**
+ * NASA GIBS AMSR2 daily sea-ice concentration (12 km), polar stereographic. The tile's palette index is
+ * the concentration in percent; land and missing data are transparent.
+ */
+export const GIBS_POLAR_SEA_ICE_TILES =
+  'https://gibs.earthdata.nasa.gov/wmts/epsg{epsg}/best/AMSRU2_Sea_Ice_Concentration_12km/default/{date}/1km/{z}/{row}/{col}.png';
+
 export const AWS_TERRARIUM_TILES = [
   'https://elevation-tiles-prod.s3.amazonaws.com/terrarium/{z}/{x}/{y}.png'
 ];

@@ -290,7 +290,7 @@ const FRAGMENT = `
 
     // Disc: ellipse squashed along 'up' by refraction.
     float e = length(vec2(across, along / squash));
-    float disc = smoothstep(r, r * 0.55, e);
+    float disc = smoothstep(r * 1.25, r * 0.2, e);
     float discMask = disc * skyMask;
 
     // Melt: orange streak running from the squashed disc down into the horizon.
@@ -362,7 +362,6 @@ const FRAGMENT = `
       float microSpin = (u_sunUv.x * 12.0 + u_sunUv.y * 8.0) * 0.08;
       float th = atan(d.y, d.x) + headingSpin + microSpin;
       float distEff = dist * 22.0;
-
       float rMain = pow(abs(cos(6.0 * th)), 80.0);
       float rFine = pow(abs(cos(24.0 * th)), 120.0) * 0.35;
       float rAlt = pow(abs(cos(3.0 * th + 0.7)), 40.0) * 0.25;
@@ -377,7 +376,7 @@ const FRAGMENT = `
         vec2 p = u_sunUv + flareVec * (fi * 0.35 - 0.2);
         float gd = length((uv - p) * vec2(u_aspect, 1.0));
         float size = 0.01 + fi * 0.015;
-        float ghost = smoothstep(size, size * 0.85, gd);
+        float ghost = smoothstep(size, size * 0.3, gd);
         vec3 gCol = vec3(0.1, 0.15, 0.2);
         if (i == 2) gCol = vec3(0.2, 0.1, 0.05);
         if (i == 4) gCol = vec3(0.1, 0.2, 0.15);
@@ -386,8 +385,8 @@ const FRAGMENT = `
       }
 
       float dRing = length((uv - (u_sunUv + flareVec * 0.85)) * vec2(u_aspect, 1.0));
-      float ring = smoothstep(0.15, 0.148, dRing) * smoothstep(0.14, 0.142, dRing);
-      add += vec3(0.1, 0.2, 0.1) * (sin(dRing * 100.0) * 0.5 + 0.5) * ring * lv * 0.4;
+      float ring = exp(-pow((dRing - 0.145) / 0.006, 2.0));
+      add += vec3(0.08, 0.16, 0.09) * ring * lv * 0.3;
 
       // The colour fringe splits R/B of whatever is on screen. Over a sharp terrain texture that
       // reads as rainbow noise, so it fades out inside the atmosphere (kept for the space view).

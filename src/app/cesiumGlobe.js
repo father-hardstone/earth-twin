@@ -28,6 +28,7 @@ import { createMapAdapter } from './cesiumAdapter.js';
 import { configureCesiumCartography } from './cesiumCartography.js';
 import { ESRI_WORLD_IMAGERY_TILES } from '../config/endpoints.js';
 import { addPolarCaps } from './polarCaps.js';
+import { addOceanSurface } from './oceanSurface.js';
 
 // Import skybox images to let Vite handle the paths/loading
 import skyPX from '../assets/images/skybox_1/px.jpg';
@@ -109,6 +110,7 @@ export async function initCesiumGlobe(ctx, containerEl, initialView) {
 
   // Polar caps (Esri has no imagery past ~85 degrees): NASA VIIRS, faded in under Esri's edge.
   addPolarCaps(viewer);
+  addOceanSurface(viewer);
 
   // Use a resilient render loop: Cesium's default loop stops permanently on a single render error.
   // We want to survive transient 0x0 canvas frames (which can happen during layout/fullscreen changes).
@@ -165,7 +167,15 @@ export async function initCesiumGlobe(ctx, containerEl, initialView) {
   refreshTerrain();
 
   // UHD Visuals (Tuned for Skybox clarity and maximum sharpness)
-  viewer.resolutionScale = 1.0; 
+  // Render at a fixed 1440 px height (supersampled when the window is smaller, e.g. 1080p), which the
+  // browser then downsamples: much finer glare, rays and edges than rendering 1:1. Capped at 2x.
+  const RENDER_TARGET_HEIGHT_PX = 1440;
+  const applyRenderResolution = () => {
+    const cssHeight = viewer.canvas.clientHeight || window.innerHeight || 1080;
+    viewer.resolutionScale = Math.min(2, Math.max(1, RENDER_TARGET_HEIGHT_PX / cssHeight));
+  };
+  applyRenderResolution();
+  window.addEventListener('resize', applyRenderResolution);
   viewer.scene.msaaSamples = 1; // Disabled per user request
   viewer.scene.postProcessStages.fxaa.enabled = false; // Disabled per user request
   const adaptiveTiles = createAdaptiveTileDetail(viewer);

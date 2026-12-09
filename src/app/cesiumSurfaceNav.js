@@ -9,6 +9,7 @@ import * as Cesium from 'cesium';
  */
 
 const LAND_HEIGHT_ABOVE_GROUND_M = 400; // "decent height": clear of the ground, still feels like being there
+const LAND_HEIGHT_OVER_SEA_M = 25;
 const SUN_EVENT_HEIGHT_ABOVE_GROUND_M = 900;
 const SUN_EVENT_ELEVATION_DEG = 1.2; // Sun just above the horizon
 const LAND_PITCH_DEG = -4; // almost parallel to the surface, slightly down so there is ground in view
@@ -57,7 +58,9 @@ export async function landOnSurface(viewer) {
   carto.height = 0;
 
   const ground = await groundHeight(viewer, carto);
-  carto.height = Math.max(ground, 0) + LAND_HEIGHT_ABOVE_GROUND_M;
+  // Over open sea, come down to wave level (the 3D waves only read from a few tens of metres up).
+  const overSea = !(ground > 0.5);
+  carto.height = Math.max(ground, 0) + (overSea ? LAND_HEIGHT_OVER_SEA_M : LAND_HEIGHT_ABOVE_GROUND_M);
   const destination = Cesium.Cartographic.toCartesian(carto, ellipsoid);
 
   camera.flyTo({

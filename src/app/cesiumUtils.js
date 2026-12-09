@@ -4,7 +4,7 @@ export function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value));
 }
 
-export const MIN_VIEW_RANGE_M = 120;
+export const MIN_VIEW_RANGE_M = 5; // close enough to watch 3D waves from just above the sea
 export const MAX_VIEW_RANGE_M = 100_000_000;
 
 export function deg(rad) {
@@ -22,7 +22,7 @@ export function smoothstep(edge0, edge1, x) {
 
 export function zoomToHeight(zoom) {
   const z = clamp(Number(zoom ?? 0), -2, 22);
-  // ~120 m floor — matches collision minimum; prevents clipping through the globe.
+  // ~5 m floor (zoom 22) — matches the collision minimum; prevents clipping through the globe.
   return clamp(20_000_000 / 2 ** z, MIN_VIEW_RANGE_M, MAX_VIEW_RANGE_M);
 }
 
