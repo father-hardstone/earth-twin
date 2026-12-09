@@ -1,0 +1,409 @@
+import * as Cesium from 'cesium';
+import { smoothstep } from './cesiumUtils.js';
+
+/**
+ * Physically-motivated Sun, as a human observer in space would see it (not a camera lens flare).
+ *
+ * - Lens artifacts (diffraction spikes, ghosts, rainbow ring, chromatic fringe) are kept as an
+ *   optional layer (u_lens 0..1) so the view reads acceptably to both an eye and a camera.
+ * - Blinding disc (0.53 deg) + broad glare with a power-law tail that washes out nearby sky.
+ * - Atmospheric refraction near the limb: rays grazing the atmosphere bend ~1 deg, so the Sun
+ *   stays visible after it is geometrically below the horizon, vertically squashed, dimmed and
+ *   reddened on its lower side, smearing ("melting") into the horizon glow. The upper side stays
+ *   white-yellow and brilliant. The limb itself flares where the Sun touches it.
+ *
+ * Numbers are an approximation tuned for looks, not a ray-traced atmosphere.
+ */
+
+const SUN_ANGULAR_RADIUS = 0.00465; // rad (0.2665 deg)
+const REFRACTION_AT_LIMB = 0.0192; // rad (~1.1 deg, double-pass from orbit)
+// Closer to the planet the limb phenomena fill more of the view, so exaggerate the melt with
+// proximity: 1x from 20,000 km out, up to MELT_MAX_GAIN at or below 400 km altitude.
+const MELT_FAR_ALT_M = 20_000_000;
+const MELT_NEAR_ALT_M = 400_000;
+const MELT_MAX_GAIN = 2.5;
+function meltGain(altitudeM) {
+  const a = Math.max(altitudeM, MELT_NEAR_ALT_M);
+  const t = Math.min(1, Math.max(0, (Math.log(MELT_FAR_ALT_M) - Math.log(a)) /
+    (Math.log(MELT_FAR_ALT_M) - Math.log(MELT_NEAR_ALT_M))));
+  return 1 + (MELT_MAX_GAIN - 1) * t;
+}
+const MAX_VIEW_ANGLE_SLACK = 0.4; // how far off-screen (uv) the sun may be and still glare
+
+const scratch = {
+  sunDir: new Cesium.Cartesian3(),
+  nadir: new Cesium.Cartesian3(),
+  perp: new Cesium.Cartesian3(),
+  probe: new Cesium.Cartesian3(),
+  p0: new Cesium.Cartesian2(),
+  p1: new Cesium.Cartesian2(),
+  pc: new Cesium.Cartesian2(),
+  pl: new Cesium.Cartesian2(),
+  nUp: new Cesium.Cartesian3(),
+  tangent: new Cesium.Cartesian3(),
+  limbPt: new Cesium.Cartesian3()
+};
+
+function emptyState() {
+  return {
+    frame: -1,
+    sunUv: new Cesium.Cartesian2(-1, -1),
+    up: new Cesium.Cartesian2(0, 1),
+    // x: apparent elevation above horizon (uv-height units), y: vertical squash,
+    // z: overall visibility 0..1, w: uv per radian
+    params: new Cesium.Cartesian4(0, 1, 0, 1),
+    // x: redness 0..1, y: dimming 0..1, z: near-horizon factor 0..1, w: limb proximity 0..1
+    look: new Cesium.Cartesian4(0, 1, 0, 0),
+    // planet limb circle in uv space: x,y centre, z radius (height units), w: valid flag
+    planet: new Cesium.Cartesian4(0, 0, 0, 0),
+    visible: false
+  };
+}
+
+function hide(state) {
+  state.sunUv.x = -1;
+  state.sunUv.y = -1;
+  state.params.z = 0;
+  state.planet.w = 0;
+  state.visible = false;
+}
+
+function compute(scene, state) {
+  const frame = scene.frameState?.frameNumber ?? -1;
+  if (frame === state.frame && frame !== -1) return state;
+  state.frame = frame;
+
+  const cam = scene.camera;
+  const camPos = cam.positionWC;
+  const sunWC = scene.context.uniformState.sunPositionWC;
+  const R = scene.globe.ellipsoid.maximumRadius;
+  const dist = Cesium.Cartesian3.magnitude(camPos);
+
+  const toSun = Cesium.Cartesian3.subtract(sunWC, camPos, scratch.sunDir);
+  const toSunLen = Cesium.Cartesian3.magnitude(toSun);
+  if (!Number.isFinite(toSunLen) || toSunLen < 1e-2 || !(dist > 1)) return hide(state), state;
+  Cesium.Cartesian3.divideByScalar(toSun, toSunLen, toSun);
+
+  const facing = Cesium.Cartesian3.dot(cam.directionWC, toSun);
+  if (facing <= 0.008) return hide(state), state;
+
+  // Angle between nadir (toward planet centre) and the sun; horizon angle from nadir.
+  const nadir = Cesium.Cartesian3.negate(camPos, scratch.nadir);
+  Cesium.Cartesian3.divideByScalar(nadir, dist, nadir);
+  const cosT = Math.min(1, Math.max(-1, Cesium.Cartesian3.dot(nadir, toSun)));
+  const theta = Math.acos(cosT);
+  const horizon = Math.asin(Math.min(1, R / dist));
+  const hGeo = theta - horizon; // >0: geometrically above the solid horizon
+
+  // Refraction: lifts the sun, squashes it vertically near the limb.
+  // x = elevation above the point where the sun is fully extinguished (refraction limit).
+  // Apparent elevation hApp(x) = x - L0*(1 - e^(-x/hs)); its slope is the vertical squash.
+  const gain = meltGain(dist - R);
+  const L0 = REFRACTION_AT_LIMB * gain; // scale = L0 keeps the apparent-elevation curve monotonic
+  const x = hGeo + L0;
+  if (x <= 0) return hide(state), state;
+  const decay = Math.exp(-x / L0);
+  const hApp = x - L0 * (1 - decay);
+  const squash = Math.min(1, Math.max(0.1, 1 - decay));
+  const lift = hApp - hGeo; // how far refraction raises the sun above its geometric position
+
+  // Soft fade as the sun sets into the denser atmosphere.
+  const setVis = smoothstep(0.0, 0.004 * gain, x);
+
+  const fovy = cam.frustum.fovy ?? cam.frustum.fov;
+  const uvPerRad = 1 / (2 * Math.tan(fovy / 2));
+
+  const p0 = Cesium.SceneTransforms.worldToDrawingBufferCoordinates(scene, sunWC, scratch.p0);
+  const w = scene.drawingBufferWidth;
+  const h = scene.drawingBufferHeight;
+  if (!Cesium.defined(p0) || w <= 0 || h <= 0) return hide(state), state;
+
+  const nx = p0.x / w;
+  const ny = 1.0 - p0.y / h; // same convention as the legacy lens stage
+  const slack = MAX_VIEW_ANGLE_SLACK;
+  if (nx < -slack || nx > 1 + slack || ny < -slack || ny > 1 + slack) return hide(state), state;
+
+  // "Up" (away from the planet) at the sun's screen position: nudge the sun direction away
+  // from nadir and see where it lands on screen.
+  const nadirPerp = Cesium.Cartesian3.multiplyByScalar(toSun, cosT, scratch.perp);
+  Cesium.Cartesian3.subtract(nadir, nadirPerp, nadirPerp);
+  const perpLen = Cesium.Cartesian3.magnitude(nadirPerp);
+  let upx = 0;
+  let upy = 1;
+  if (perpLen > 1e-6) {
+    Cesium.Cartesian3.divideByScalar(nadirPerp, -perpLen, nadirPerp); // away from planet
+    const eps = 0.01;
+    const probe = Cesium.Cartesian3.multiplyByScalar(toSun, Math.cos(eps), scratch.probe);
+    Cesium.Cartesian3.add(
+      probe,
+      Cesium.Cartesian3.multiplyByScalar(nadirPerp, Math.sin(eps), new Cesium.Cartesian3()),
+      probe
+    );
+    Cesium.Cartesian3.multiplyByScalar(probe, 1e9, probe);
+    Cesium.Cartesian3.add(camPos, probe, probe);
+    const p1 = Cesium.SceneTransforms.worldToDrawingBufferCoordinates(scene, probe, scratch.p1);
+    if (Cesium.defined(p1)) {
+      // pixel-space direction (aspect-correct), y flipped to match the uv convention
+      upx = p1.x - p0.x;
+      upy = -(p1.y - p0.y);
+      const l = Math.hypot(upx, upy);
+      if (l > 1e-6) {
+        upx /= l;
+        upy /= l;
+      } else {
+        upx = 0;
+        upy = 1;
+      }
+    }
+  }
+
+  // Looks: lower/limb-grazing sun is redder and dimmer.
+  const nearHorizon = 1 - smoothstep(0.0, 0.03 * gain, hApp); // within ~1.7 deg (x gain) of horizon
+  const redness = nearHorizon;
+  const dimming = 0.35 + 0.65 * smoothstep(0.0, 0.02 * gain, hApp);
+
+  // Planet limb as a screen-space circle (so the horizon is curved, not a straight line).
+  // Centre = projected planet centre; radius = distance to the tangent point on the sun side.
+  state.planet.w = 0;
+  if (dist > R * 1.02) {
+    const aspectRatio = w / h;
+    const nUp = Cesium.Cartesian3.negate(nadir, scratch.nUp);
+    const e = Cesium.Cartesian3.multiplyByScalar(nUp, Cesium.Cartesian3.dot(toSun, nUp), scratch.tangent);
+    Cesium.Cartesian3.subtract(toSun, e, e);
+    const eLen = Cesium.Cartesian3.magnitude(e);
+    const pc = Cesium.SceneTransforms.worldToDrawingBufferCoordinates(scene, Cesium.Cartesian3.ZERO, scratch.pc);
+    if (eLen > 1e-6 && Cesium.defined(pc)) {
+      Cesium.Cartesian3.divideByScalar(e, eLen, e);
+      const ratio = R / dist;
+      const pt = Cesium.Cartesian3.multiplyByScalar(nUp, ratio, scratch.limbPt);
+      Cesium.Cartesian3.add(pt, Cesium.Cartesian3.multiplyByScalar(e, Math.sqrt(1 - ratio * ratio), new Cesium.Cartesian3()), pt);
+      Cesium.Cartesian3.multiplyByScalar(pt, R, pt);
+      const pl = Cesium.SceneTransforms.worldToDrawingBufferCoordinates(scene, pt, scratch.pl);
+      if (Cesium.defined(pl)) {
+        const cx = pc.x / w;
+        const cy = 1.0 - pc.y / h;
+        const lx = pl.x / w;
+        const ly = 1.0 - pl.y / h;
+        state.planet.x = cx;
+        state.planet.y = cy;
+        state.planet.z = Math.hypot((lx - cx) * aspectRatio, ly - cy);
+        state.planet.w = state.planet.z > 1e-4 ? 1 : 0;
+      }
+    }
+  }
+  // Limb effects only matter when the sun is within a few degrees of the limb.
+  const limbProximity = 1 - smoothstep(0.0, 0.06 * gain, hApp);
+
+  const edge = (v) => smoothstep(-slack, -0.05, v) * smoothstep(1 + slack, 1 + 0.05, v);
+  const onScreen = edge(nx) * edge(ny);
+
+  // Draw the sun at its APPARENT position: raised along 'up' by the refraction lift.
+  const liftUv = lift * uvPerRad;
+  const aspect = w / h;
+  state.sunUv.x = nx + (upx / aspect) * liftUv;
+  state.sunUv.y = ny + upy * liftUv;
+  state.up.x = upx;
+  state.up.y = upy;
+  state.params.x = hApp * uvPerRad;
+  state.params.y = squash;
+  state.params.z = setVis * onScreen * Math.min(1, facing * 1.15);
+  state.params.w = uvPerRad;
+  state.look.x = redness;
+  state.look.y = dimming;
+  state.look.z = nearHorizon;
+  state.look.w = limbProximity;
+  state.visible = state.params.z > 0.0001;
+  return state;
+}
+
+const FRAGMENT = `
+  uniform sampler2D colorTexture;
+  uniform vec2 u_sunUv;
+  uniform vec2 u_up;
+  uniform vec4 u_params; // x: apparent elevation (uv), y: squash, z: visibility, w: uv/rad
+  uniform vec4 u_look;   // x: redness, y: dimming, z: near-horizon, w: limb proximity
+  uniform vec4 u_planet; // xy: limb circle centre (uv), z: radius (height units), w: valid
+  uniform float u_aspect;
+  uniform float u_discRadius; // uv-height units
+  uniform float u_lens;       // 0 = pure eye view, 1 = full camera lens artifacts
+  uniform float u_time;
+  uniform float u_heading;
+  in vec2 v_textureCoordinates;
+
+  void main() {
+    vec2 uv = v_textureCoordinates;
+    vec4 base = texture(colorTexture, uv);
+    float vis = u_params.z;
+    if (u_sunUv.x < -0.5 || vis < 1e-4) {
+      out_FragColor = base;
+      return;
+    }
+
+    vec2 d = (uv - u_sunUv) * vec2(u_aspect, 1.0);
+    vec2 up = normalize(vec2(u_up.x, u_up.y));
+    vec2 perp = vec2(-up.y, up.x);
+    float along = dot(d, up);     // + = away from planet
+    float across = dot(d, perp);
+    float dist = length(d);
+
+    float hApp = u_params.x;
+    float squash = u_params.y;
+    float red = u_look.x;
+    float dim = u_look.y;
+    float near = u_look.z;
+    float prox = u_look.w;
+    float r = max(u_discRadius, 0.0008);
+
+    // Horizon: the planet's true curved limb when its screen circle is known, otherwise a local
+    // flat line. sd > 0: sky, sd < 0: planet. 'arc' = distance along the limb from the sun.
+    float sd;
+    float arc;
+    if (u_planet.w > 0.5) {
+      vec2 pv = (uv - u_planet.xy) * vec2(u_aspect, 1.0);
+      vec2 sv = (u_sunUv - u_planet.xy) * vec2(u_aspect, 1.0);
+      float pl = max(length(pv), 1e-5);
+      float sl = max(length(sv), 1e-5);
+      sd = pl - u_planet.z;
+      arc = u_planet.z * acos(clamp(dot(pv / pl, sv / sl), -1.0, 1.0));
+    } else {
+      sd = along + hApp;
+      arc = across;
+    }
+    float skyMask = smoothstep(-r * 0.25, r * 0.25, sd);
+
+    // Colour: white-yellow on top, shifting to orange-red towards the horizon.
+    vec3 white = vec3(1.0, 0.97, 0.90);
+    vec3 orange = vec3(1.0, 0.50, 0.18);
+    vec3 deepRed = vec3(0.95, 0.22, 0.06);
+    float lowSide = smoothstep(r * 0.6, -r * 1.6, along);          // 1 below the disc
+    float tintAmt = clamp(red * (0.35 + 0.65 * lowSide), 0.0, 1.0);
+    vec3 col = mix(white, mix(orange, deepRed, red * lowSide), tintAmt);
+
+    // Disc: ellipse squashed along 'up' by refraction.
+    float e = length(vec2(across, along / squash));
+    float disc = smoothstep(r, r * 0.55, e);
+    float discMask = disc * skyMask;
+
+    // Melt: orange streak running from the squashed disc down into the horizon.
+    float below = max(0.0, -along);
+    float streakW = r * (1.4 + 2.5 * near);
+    float streakLen = r * (2.0 + 14.0 * near);
+    float streak = exp(-(across * across) / (2.0 * streakW * streakW))
+                 * exp(-below / streakLen)
+                 * step(0.0, -along + r * 0.3)
+                 * skyMask * near * 0.55;
+
+    // Limb flare: the atmosphere lights up where the sun touches it.
+    float limbBand = exp(-(arc * arc) / (2.0 * r * r * 90.0))
+                   * exp(-max(sd, 0.0) / (r * 0.9))
+                   * smoothstep(-r * 2.0, 0.0, sd)
+                   * prox * (0.25 + 0.75 * near);
+    float limbFlare = limbBand * 0.55;
+
+    // Glare in screen space (the original star look): hot core, warm inner glow, soft halo.
+    // The physical disc stays tiny; the glare is what the eye/camera actually sees.
+    // Near the limb, refraction flattens the glare vertically and the lower half sinks into the horizon.
+    float glareDist = length(vec2(across, along / mix(1.0, max(squash, 0.4), near)));
+    float glareMask = mix(1.0, 0.4 + 0.6 * skyMask, near);
+    float core = exp(-glareDist / 0.012) * glareMask;
+    float innerGlow = exp(-glareDist / 0.035) * glareMask;
+    float halo = exp(-glareDist / 0.09) * mix(1.0, 0.6 + 0.4 * skyMask, near);
+
+    vec3 add = vec3(0.0);
+    add += col * discMask * 9.0 * dim;                 // blinding disc (HDR)
+    add += col * streak * 2.2 * dim;
+    add += mix(vec3(1.0, 0.85, 0.6), orange, near) * limbFlare * 1.6;
+    add += mix(vec3(1.0), col, 0.35) * core * 3.0 * (0.6 + 0.4 * dim);
+    add += mix(vec3(1.0, 1.0, 0.98), col, 0.5) * innerGlow * 1.2;
+    add += mix(vec3(1.0, 0.92, 0.8), col, 0.5) * halo * 0.3;
+    add *= vis;
+
+    // ---- Camera lens layer (spikes, ghosts, ring, chromatic fringe) ----
+    vec3 rgbIn = base.rgb;
+    if (u_lens > 0.001) {
+      float above = smoothstep(-r, r * 3.0, hApp);          // artifacts fade as the sun sets
+      float lv = vis * u_lens * (0.35 + 0.65 * above);
+      float headingSpin = u_heading * 0.9;
+      float microSpin = (u_sunUv.x * 12.0 + u_sunUv.y * 8.0) * 0.08;
+      float th = atan(d.y, d.x) + headingSpin + microSpin;
+      float distEff = dist * 22.0;
+
+      float rMain = pow(abs(cos(6.0 * th)), 80.0);
+      float rFine = pow(abs(cos(24.0 * th)), 120.0) * 0.35;
+      float rAlt = pow(abs(cos(3.0 * th + 0.7)), 40.0) * 0.25;
+      float rays = rMain + rFine + rAlt;
+      vec3 rayColor = mix(vec3(1.0, 0.95, 0.8), vec3(0.8, 0.9, 1.0), sin(th * 3.0) * 0.5 + 0.5);
+      rayColor = mix(rayColor, col, red * 0.6);
+      add += rayColor * rays * exp(-distEff) * lv * 0.9 * dim;
+
+      vec2 flareVec = vec2(0.5) - u_sunUv;
+      for (int i = 1; i <= 6; i++) {
+        float fi = float(i);
+        vec2 p = u_sunUv + flareVec * (fi * 0.35 - 0.2);
+        float gd = length((uv - p) * vec2(u_aspect, 1.0));
+        float size = 0.01 + fi * 0.015;
+        float ghost = smoothstep(size, size * 0.85, gd);
+        vec3 gCol = vec3(0.1, 0.15, 0.2);
+        if (i == 2) gCol = vec3(0.2, 0.1, 0.05);
+        if (i == 4) gCol = vec3(0.1, 0.2, 0.15);
+        if (i == 5) gCol = vec3(0.15, 0.1, 0.2);
+        add += gCol * ghost * lv * (0.3 / fi);
+      }
+
+      float dRing = length((uv - (u_sunUv + flareVec * 0.85)) * vec2(u_aspect, 1.0));
+      float ring = smoothstep(0.15, 0.148, dRing) * smoothstep(0.14, 0.142, dRing);
+      add += vec3(0.1, 0.2, 0.1) * (sin(dRing * 100.0) * 0.5 + 0.5) * ring * lv * 0.4;
+
+      float caMag = lv * smoothstep(0.01, 0.6, dist) * 0.006 / max(u_aspect, 0.5);
+      vec2 radDir = dist > 1e-5 ? d / dist : vec2(1.0, 0.0);
+      vec2 caO = radDir * caMag * vec2(1.0 / max(u_aspect, 0.001), 1.0);
+      vec3 caRgb = vec3(texture(colorTexture, uv + caO).r, base.g, texture(colorTexture, uv - caO).b);
+      rgbIn = mix(rgbIn, caRgb, lv * smoothstep(0.0, 0.4, dist) * 0.75);
+    }
+
+    // Deliberately over-exposed: add and clip. The core saturates into a wide flat-white blob, so
+    // no disc edge is visible, just light. That blown-out plateau is what reads as 'the sun'.
+    vec3 rgb = clamp(rgbIn + add, 0.0, 1.0);
+    out_FragColor = vec4(rgb, base.a);
+  }
+`;
+
+export function addPhysicalSun(viewer, onVisibilityChange, opts = {}) {
+  const scene = viewer.scene;
+  const state = emptyState();
+  const lensStrength = Number.isFinite(opts.lensStrength) ? Math.min(1, Math.max(0, opts.lensStrength)) : 1.0;
+  const t0 = performance.now() / 1000;
+
+  // We draw our own sun; hide Cesium's built-in billboard.
+  if (scene.sun) scene.sun.show = false;
+
+  let lastVisible = null;
+  const stage = new Cesium.PostProcessStage({
+    name: 'sun-physical',
+    uniforms: {
+      u_sunUv: () => compute(scene, state).sunUv,
+      u_up: () => compute(scene, state).up,
+      u_params: () => compute(scene, state).params,
+      u_look: () => {
+        const s = compute(scene, state);
+        if (typeof onVisibilityChange === 'function' && s.visible !== lastVisible) {
+          lastVisible = s.visible;
+          try {
+            onVisibilityChange(s.visible);
+          } catch (e) {}
+        }
+        return s.look;
+      },
+      u_planet: () => compute(scene, state).planet,
+      u_aspect: () => scene.drawingBufferWidth / (scene.drawingBufferHeight || 1),
+      u_discRadius: () => SUN_ANGULAR_RADIUS * compute(scene, state).params.w,
+      u_lens: () => lensStrength,
+      u_time: () => performance.now() / 1000 - t0,
+      u_heading: () => scene.camera.heading || 0.0
+    },
+    fragmentShader: FRAGMENT
+  });
+
+  scene.postProcessStages.add(stage);
+  return stage;
+}

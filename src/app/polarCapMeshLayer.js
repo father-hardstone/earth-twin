@@ -189,7 +189,7 @@ export class PolarCapMeshLayer {
       uniform sampler2D u_tex;
       uniform float u_opacity;
       void main() {
-        vec4 c = texture2D(u_tex, v_uv);
+        vec4 c = texture(u_tex, v_uv);
         // Premultiply not required; just modulate alpha.
         c.a *= u_opacity;
         if (c.a <= 0.001) discard;

@@ -125,7 +125,7 @@ export async function boot() {
   // Cesium does not use MapLibre style bundles; keep overlay lists empty.
   state.overlayLayerIds = [];
   state.inspectableLayerIds = [];
-  state.supportsCartographyToggle = false;
+  state.supportsCartographyToggle = true;
 
   elements.status.textContent = 'Loading Twin Earth...';
 

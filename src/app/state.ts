@@ -28,6 +28,8 @@ export type AppState = {
   popup: unknown;
   fixedAxis: boolean;
   fov: number;
+  lastCameraZoom: number | null;
+  height: number | null;
 };
 
 export function createAppState(): AppState {
@@ -58,6 +60,8 @@ export function createAppState(): AppState {
     isFlipping: false,
     popup: null,
     fixedAxis: false,
-    fov: 60
+    fov: 60,
+    lastCameraZoom: null,
+    height: null
   };
 }

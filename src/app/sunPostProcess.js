@@ -1,7 +1,47 @@
 import * as Cesium from 'cesium';
 import { smoothstep } from './cesiumUtils.js';
 
+const ATMOSPHERE_SCALE = 1.025; // Cesium SkyAtmosphere outer shell
+const ATMOSPHERE_FADE_RAD = 0.012; // ~0.7 deg soft edge so the sun doesn't pop at the limb
+const camDirScratch = new Cesium.Cartesian3();
+const sunDirScratch = new Cesium.Cartesian3();
+
+/**
+ * 0..1 visibility of the sun given the planet AND its atmosphere. Outside the atmosphere
+ * the sun is hidden while it is behind the glow's disc; inside, only the solid ground blocks it.
+ */
+function sunAtmosphereVisibility(scene, sunWC) {
+  const cam = scene.camera.positionWC;
+  const ellipsoid = scene.globe.ellipsoid;
+  const dist = Cesium.Cartesian3.magnitude(cam);
+  const atmosphereRadius = ellipsoid.maximumRadius * ATMOSPHERE_SCALE;
+
+  if (!(dist > atmosphereRadius)) {
+    return new Cesium.EllipsoidalOccluder(ellipsoid, cam).isPointVisible(sunWC) ? 1 : 0;
+  }
+
+  Cesium.Cartesian3.negate(cam, camDirScratch);
+  Cesium.Cartesian3.divideByScalar(camDirScratch, dist, camDirScratch);
+  Cesium.Cartesian3.subtract(sunWC, cam, sunDirScratch);
+  if (Cesium.Cartesian3.magnitude(sunDirScratch) < 1e-2) return 0;
+  Cesium.Cartesian3.normalize(sunDirScratch, sunDirScratch);
+
+  const cosTheta = Math.min(1, Math.max(-1, Cesium.Cartesian3.dot(camDirScratch, sunDirScratch)));
+  const theta = Math.acos(cosTheta);
+  const limb = Math.asin(Math.min(1, atmosphereRadius / dist));
+  return smoothstep(limb, limb + ATMOSPHERE_FADE_RAD, theta);
+}
+
 export function addSunCameraLensEffect(viewer, lensTime0, onRaysVisibilityChange) {
+  let sunOcclusion = 1;
+  // Cesium's own sun billboard only tests against the bare ellipsoid, so it shows over the
+  // atmosphere glow at the limb. Drive it from the same atmosphere-aware test.
+  viewer.scene.preRender.addEventListener((scene) => {
+    const sunWC = scene.context.uniformState.sunPositionWC;
+    sunOcclusion = sunAtmosphereVisibility(scene, sunWC);
+    if (scene.sun) scene.sun.show = sunOcclusion > 0.5;
+  });
+
   const sunScreenScratch = new Cesium.Cartesian2();
   const sunToCamScratch = new Cesium.Cartesian3();
   const uSunParamsScratch = new Cesium.Cartesian4(-1, -1, 0, 0);
@@ -23,8 +63,10 @@ export function addSunCameraLensEffect(viewer, lensTime0, onRaysVisibilityChange
         
         Cesium.Cartesian3.subtract(sunWC, cam.positionWC, sunToCamScratch);
         const len = Cesium.Cartesian3.magnitude(sunToCamScratch);
-        
-        if (len < 1e-2) {
+
+        // Guard against invalid numeric results (NaN/Infinity) which cause
+        // Cesium.normalize to throw DeveloperError.
+        if (!Number.isFinite(len) || len < 1e-2) {
           emitRaysVisibility(false);
           uSunParamsScratch.x = -1;
           uSunParamsScratch.y = 0;
@@ -35,9 +77,9 @@ export function addSunCameraLensEffect(viewer, lensTime0, onRaysVisibilityChange
         
         Cesium.Cartesian3.normalize(sunToCamScratch, sunToCamScratch);
         const facing = Cesium.Cartesian3.dot(cam.directionWC, sunToCamScratch);
-        const occluder = new Cesium.EllipsoidalOccluder(scene.globe.ellipsoid, cam.positionWC);
-        
-        if (facing <= 0.008 || !occluder.isPointVisible(sunWC)) {
+        const occlusion = sunOcclusion;
+
+        if (facing <= 0.008 || occlusion <= 0.0001) {
           emitRaysVisibility(false);
           uSunParamsScratch.x = -1;
           uSunParamsScratch.y = 0;
@@ -71,13 +113,13 @@ export function addSunCameraLensEffect(viewer, lensTime0, onRaysVisibilityChange
         const dx = smoothstep(-0.4, -0.1, nx) * smoothstep(1.4, 1.1, nx);
         const dy = smoothstep(-0.4, -0.1, ny) * smoothstep(1.4, 1.1, ny);
         const darkenVis = dx * dy;
-        const raySignal = flareVis * Math.min(1.0, facing * 1.15) * darkenVis;
+        const raySignal = flareVis * occlusion * Math.min(1.0, facing * 1.15) * darkenVis;
         emitRaysVisibility(raySignal > 0.0001);
         
         uSunParamsScratch.x = nx;
         uSunParamsScratch.y = ny;
         uSunParamsScratch.z = Math.min(1.0, facing * 1.15);
-        uSunParamsScratch.w = flareVis;
+        uSunParamsScratch.w = flareVis * occlusion;
         // Store the wider darken factor in a separate place if needed, 
         // but for now let's just use a high value in the shader or pass it in .z
         uSunParamsScratch.z *= darkenVis; 

@@ -4,6 +4,9 @@ export function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value));
 }
 
+export const MIN_VIEW_RANGE_M = 120;
+export const MAX_VIEW_RANGE_M = 100_000_000;
+
 export function deg(rad) {
   return (rad * 180) / Math.PI;
 }
@@ -18,13 +21,14 @@ export function smoothstep(edge0, edge1, x) {
 }
 
 export function zoomToHeight(zoom) {
-  const z = clamp(Number(zoom ?? 0), -2, 20);
-  return clamp(20_000_000 / 2 ** z, 120, 100_000_000);
+  const z = clamp(Number(zoom ?? 0), -2, 22);
+  // ~120 m floor — matches collision minimum; prevents clipping through the globe.
+  return clamp(20_000_000 / 2 ** z, MIN_VIEW_RANGE_M, MAX_VIEW_RANGE_M);
 }
 
 export function heightToZoom(height) {
-  const h = clamp(Number(height ?? 20_000_000), 120, 100_000_000);
-  return clamp(Math.log2(20_000_000 / h), -2, 20);
+  const h = clamp(Number(height ?? 20_000_000), MIN_VIEW_RANGE_M, MAX_VIEW_RANGE_M);
+  return clamp(Math.log2(20_000_000 / h), -2, 22);
 }
 
 export function cameraCenterLngLat(scene) {

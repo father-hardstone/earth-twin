@@ -14,3 +14,22 @@ export const ESRI_WORLD_IMAGERY_TILES = [
 export const AWS_TERRARIUM_TILES = [
   'https://elevation-tiles-prod.s3.amazonaws.com/terrarium/{z}/{x}/{y}.png'
 ];
+
+export const OPENSTREETMAP_TILES = [
+  'https://a.tile.openstreetmap.org/{z}/{x}/{y}.png'
+];
+
+export const CARTO_LABELS_LIGHT = 'https://{s}.basemaps.cartocdn.com/light_only_labels/{z}/{x}/{y}.png';
+export const CARTO_LABELS_DARK = 'https://{s}.basemaps.cartocdn.com/dark_only_labels/{z}/{x}/{y}.png';
+
+export const ESRI_REFERENCE_TILES = 'https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}';
+export const ESRI_TRANSPORTATION_TILES = 'https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}';
+
+/** Google Map Tiles API — Photorealistic 3D Tiles (textured mesh, ~2500+ cities). */
+export const GOOGLE_PHOTOREALISTIC_3D_TILES_URL = 'https://tile.googleapis.com/v1/3dtiles/root.json';
+
+/** Public Overpass mirrors for OpenStreetMap building footprints (fallback extrusion). */
+export const OVERPASS_API_URLS = [
+  'https://overpass-api.de/api/interpreter',
+  'https://overpass.kumi.systems/api/interpreter'
+];

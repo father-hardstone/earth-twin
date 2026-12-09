@@ -192,8 +192,8 @@ vec3 proceduralCloud(vec2 world) {
 }
 
 void main() {
-  vec3 c1 = u_has1 > 0.5 ? texture2D(u_tex1, v_uv).rgb : vec3(0.0);
-  vec3 c2 = u_has2 > 0.5 ? texture2D(u_tex2, v_uv).rgb : vec3(0.0);
+  vec3 c1 = u_has1 > 0.5 ? texture(u_tex1, v_uv).rgb : vec3(0.0);
+  vec3 c2 = u_has2 > 0.5 ? texture(u_tex2, v_uv).rgb : vec3(0.0);
   vec3 sat = max(c1, c2);
   float luma = dot(sat, vec3(0.299, 0.587, 0.114));
   float gap = 1.0 - smoothstep(0.028, 0.13, luma);

@@ -8,8 +8,11 @@ export type AppContext = {
   map: any;
   viewer?: any;
   renderer?: 'maplibre' | 'cesium';
+  setCartographyVisible?: ((visible: boolean) => void) | null;
+  locateMoon?: (() => boolean) | null;
+  showEarthMoon?: (() => boolean) | null;
+  toggleMoonMarker?: (() => boolean) | null;
   locationMarkers: any[];
-  atmosphereOverlayUnsub?: (() => void) | null;
 };
 
 /**
@@ -23,8 +26,11 @@ export function createAppContext(): AppContext {
     maplibregl: null,
     map: null,
     viewer: null,
-    renderer: null,
-    locationMarkers: [],
-    atmosphereOverlayUnsub: null
+    renderer: undefined,
+    setCartographyVisible: null,
+    locateMoon: null,
+    showEarthMoon: null,
+    toggleMoonMarker: null,
+    locationMarkers: []
   };
 }

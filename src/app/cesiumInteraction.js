@@ -1,76 +1,215 @@
 import * as Cesium from 'cesium';
+import { applyWheelZoom, getCameraViewRange } from './cesiumCamera.js';
+import { heightToZoom } from './cesiumUtils.js';
 
 export function configureInteraction(viewer) {
   const controller = viewer.scene.screenSpaceCameraController;
 
-  // 1. Unify and simplify controls to prevent overlap
-  // Left Click: Pure Globe Rotation (Pan)
-  controller.rotateEventTypes = [Cesium.CameraEventType.LEFT_DRAG];
+  // Disable Cesium's default mouse camera inputs so they don't fight custom math.
+  controller.enableRotate = false;
+  controller.enableTranslate = false;
+  controller.enableZoom = false;
+  controller.zoomEventTypes = [];
+  // Also ensure we are never tidally locked to a "north-up" axis.
+  controller.constrainedAxis = undefined;
 
-  // Middle Click OR Ctrl+Left: Tilt/Pitch
-  controller.tiltEventTypes = [
-    Cesium.CameraEventType.MIDDLE_DRAG,
-    {
-      eventType: Cesium.CameraEventType.LEFT_DRAG,
-      modifier: Cesium.KeyboardEventModifier.CTRL
-    }
-  ];
+  // Cinematic infinite trackball rotation w/ momentum.
+  // Track pointer velocity (dX/dY over time) and apply a quaternion-based rotation each frame.
+  const canvas = viewer.scene?.canvas;
+  if (!canvas) return;
 
-  // Right Click: High-precision Zoom
-  controller.zoomEventTypes = [
-    Cesium.CameraEventType.RIGHT_DRAG,
-    Cesium.CameraEventType.WHEEL,
-    Cesium.CameraEventType.PINCH
-  ];
+  const handler = new Cesium.ScreenSpaceEventHandler(canvas);
 
-  // 2. Heavy momentum for premium feel
-  controller.inertiaSpin = 0.98;
-  controller.inertiaTilt = 0.97;
-  controller.inertiaZoom = 0.85;
-  controller.maximumMovementRatio = 0.08;
+  const onWheel = (event) => {
+    event.preventDefault();
+    applyWheelZoom(viewer, -event.deltaY);
+  };
+  canvas.addEventListener('wheel', onWheel, { passive: false });
 
-  // 3. Collision and axis stability
-  controller.enableCollisionDetection = true;
+  let dragging = false;
+  let lastPos = null;
 
-  // 4. Context-Aware Rotation
-  // Only allow rotation (Left Click Drag) and tilt (Ctrl + Left Click Drag) 
-  // if the cursor is actively on the globe or a primitive.
-  const handler = viewer.screenSpaceEventHandler;
-  if (handler) {
-    let isLeftDown = false;
+  // Target pointer velocity (px/s).
+  let targetVx = 0;
+  let targetVy = 0;
 
-    const checkGlobeInteraction = (position) => {
-      if (!position) return;
-      const scene = viewer.scene;
-      const ray = scene.camera.getPickRay(position);
-      const globeHit = scene.globe.pick(ray, scene);
-      const pickHit = scene.pick(position);
-      const onGlobe = Cesium.defined(globeHit) || Cesium.defined(pickHit);
+  // Target angular velocity (rad/s), derived from pointer velocity and height scaling.
+  let targetYawRate = 0;
+  let targetPitchRate = 0;
 
-      controller.enableRotate = onGlobe;
-      controller.enableTilt = onGlobe;
-      controller.enableTranslate = onGlobe;
+  // Smoothed angular velocity (rad/s) we actually apply.
+  let yawRate = 0;
+  let pitchRate = 0;
+
+  // Tuning (frame-rate independent)
+  const baseSensitivity = 0.0026; // radians per (pixel/sec) at reference height
+  const dampingPerSecond = 7.0; // higher = stops sooner
+  const followPerSecond = 16.0; // higher = tighter follow while dragging
+  const maxRate = 8.0; // rad/s safety cap against event spikes
+  const settleMoveMs = 60; // if mouse stops moving while held, target goes to 0
+
+  const lerp = (a, b, t) => a + (b - a) * t;
+
+  const applyRotation = (camera, yaw, pitch) => {
+    if (!Number.isFinite(yaw) || !Number.isFinite(pitch)) return;
+    if (Math.abs(yaw) < 1e-12 && Math.abs(pitch) < 1e-12) return;
+
+    // Axis-free: rotate around the camera's current local axes (not world north/up).
+    const rightAxis = Cesium.Cartesian3.clone(camera.right);
+    const upAxis = Cesium.Cartesian3.clone(camera.up);
+
+    // Compose rotations using quaternions for stable tumbling across poles.
+    const qYaw = Cesium.Quaternion.fromAxisAngle(upAxis, yaw);
+    const qPitch = Cesium.Quaternion.fromAxisAngle(rightAxis, pitch);
+    const q = Cesium.Quaternion.multiply(qYaw, qPitch, new Cesium.Quaternion());
+    Cesium.Quaternion.normalize(q, q);
+
+    const rot = Cesium.Matrix3.fromQuaternion(q);
+
+    const axisFromMat = (m) => {
+      const x = m[7] - m[5];
+      const y = m[2] - m[6];
+      const z = m[3] - m[1];
+      const axis = new Cesium.Cartesian3(x, y, z);
+      const mag = Cesium.Cartesian3.magnitude(axis);
+      if (mag < 1e-12) return null;
+      return Cesium.Cartesian3.multiplyByScalar(axis, 1 / mag, axis);
     };
 
-    handler.setInputAction((movement) => {
-      isLeftDown = true;
-      checkGlobeInteraction(movement.position);
-    }, Cesium.ScreenSpaceEventType.LEFT_DOWN);
+    const angleFromMat = (m) => {
+      const trace = m[0] + m[4] + m[8];
+      const cos = Math.max(-1, Math.min(1, (trace - 1) * 0.5));
+      return Math.acos(cos);
+    };
 
-    handler.setInputAction((movement) => {
-      if (isLeftDown && movement && movement.endPosition) {
-        checkGlobeInteraction(movement.endPosition);
-      }
-    }, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
+    const axis = axisFromMat(rot);
+    const angle = angleFromMat(rot);
+    if (!axis || !Number.isFinite(angle) || angle < 1e-12) return;
 
-    handler.setInputAction(() => {
-      isLeftDown = false;
-      // Restore interaction capability for next potential interaction
-      controller.enableRotate = true;
-      controller.enableTilt = true;
-      controller.enableTranslate = true;
-    }, Cesium.ScreenSpaceEventType.LEFT_UP);
-  }
+    // Use Cesium's camera.rotate for the actual camera update.
+    camera.rotate(axis, angle);
+  };
+
+  const clamp = (n, a, b) => Math.max(a, Math.min(b, n));
+  const expSmoothing = (perSecond, dtSec) => 1 - Math.exp(-perSecond * dtSec);
+
+  const getHeightMeters = (camera) => {
+    const h = camera?.positionCartographic?.height;
+    if (Number.isFinite(h)) return h;
+    try {
+      return Cesium.Cartographic.fromCartesian(camera.position).height;
+    } catch (e) {
+      return undefined;
+    }
+  };
+
+  const heightScaledSensitivity = (camera) => {
+    // Slow down as we zoom in (lower camera height), speed up slightly when far out.
+    const h = getHeightMeters(camera);
+    if (!Number.isFinite(h)) return baseSensitivity;
+
+    const refH = 32_000_000; // meters: around where baseSensitivity feels right
+    const t = Math.max(0, h / refH);
+    const scale = clamp(Math.pow(t, 0.85), 0.0002, 1.15);
+    return baseSensitivity * scale;
+  };
+
+  let lastMoveAt = 0;
+  let lastMoveTime = 0;
+
+  handler.setInputAction((movement) => {
+    dragging = true;
+    lastPos = movement?.position ? Cesium.Cartesian2.clone(movement.position) : null;
+    targetVx = 0;
+    targetVy = 0;
+    targetYawRate = 0;
+    targetPitchRate = 0;
+    lastMoveTime = performance.now();
+    lastMoveAt = lastMoveTime;
+  }, Cesium.ScreenSpaceEventType.LEFT_DOWN);
+
+  handler.setInputAction((movement) => {
+    if (!dragging) return;
+    const pos = movement?.endPosition;
+    if (!pos) return;
+
+    if (lastPos) {
+      // Track mouse velocity (px/s) instead of absolute position or per-event delta.
+      const now = performance.now();
+      const dtMs = Math.max(1, now - lastMoveTime);
+      const dx = pos.x - lastPos.x;
+      const dy = pos.y - lastPos.y;
+
+      targetVx = dx / (dtMs / 1000);
+      targetVy = dy / (dtMs / 1000);
+      lastMoveTime = now;
+      lastMoveAt = now;
+    }
+    lastPos = Cesium.Cartesian2.clone(pos);
+  }, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
+
+  handler.setInputAction(() => {
+    dragging = false;
+    lastPos = null;
+    targetVx = 0;
+    targetVy = 0;
+    targetYawRate = 0;
+    targetPitchRate = 0;
+  }, Cesium.ScreenSpaceEventType.LEFT_UP);
+
+  // Momentum + smoothing loop
+  let lastFrameAt = performance.now();
+  const removePreRender = viewer.scene.preRender.addEventListener(() => {
+    // Keep axis unlocked even if other code sets it.
+    controller.constrainedAxis = undefined;
+
+    const camera = viewer.camera;
+    if (!camera) return;
+
+    const now = performance.now();
+    const dtSec = Math.max(0.001, Math.min(0.05, (now - lastFrameAt) / 1000));
+    lastFrameAt = now;
+
+    // If the user is holding LMB but stopped moving, stop feeding non-zero targets.
+    if (dragging && now - lastMoveAt > settleMoveMs) {
+      targetVx = 0;
+      targetVy = 0;
+    }
+
+    const sensitivity = heightScaledSensitivity(camera);
+    targetYawRate = clamp(-targetVx * sensitivity, -maxRate, maxRate);
+    targetPitchRate = clamp(-targetVy * sensitivity, -maxRate, maxRate);
+
+    const followT = expSmoothing(followPerSecond, dtSec);
+    yawRate = lerp(yawRate, targetYawRate, followT);
+    pitchRate = lerp(pitchRate, targetPitchRate, followT);
+
+    // Exponential damping for consistent feel across frame rates.
+    const damp = Math.exp(-dampingPerSecond * dtSec);
+    yawRate *= damp;
+    pitchRate *= damp;
+
+    if (Math.abs(yawRate) < 1e-5) yawRate = 0;
+    if (Math.abs(pitchRate) < 1e-5) pitchRate = 0;
+
+    // Integrate angular velocity => angle per frame. Allow infinite stacking by never clamping angles.
+    const yaw = yawRate * dtSec;
+    const pitch = pitchRate * dtSec;
+    applyRotation(camera, yaw, pitch);
+  });
+
+  // Best-effort cleanup hook for callers that want it.
+  return () => {
+    try {
+      removePreRender?.();
+    } catch (e) {}
+    try {
+      handler.destroy();
+    } catch (e) {}
+    try {
+      canvas.removeEventListener('wheel', onWheel);
+    } catch (e) {}
+  };
 }
 
 export function syncCameraToState(viewer, state, emitter) {
@@ -89,10 +228,15 @@ export function syncCameraToState(viewer, state, emitter) {
     emitter.emit('pitch', pitchDeg);
   }
 
-  // Update zoom/height
   const height = camera.positionCartographic?.height;
-  if (height) {
-    state.height = height;
+  if (!Number.isFinite(height)) return;
+
+  state.height = height;
+
+  const zoom = heightToZoom(getCameraViewRange(viewer));
+  const lastZoom = state.lastCameraZoom;
+  if (!Number.isFinite(lastZoom) || Math.abs(lastZoom - zoom) > 0.04) {
+    state.lastCameraZoom = zoom;
     emitter.emit('zoom');
   }
 }

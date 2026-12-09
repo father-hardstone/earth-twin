@@ -1,7 +1,8 @@
 import { VIEW } from '../services/styleBundle.js';
 import { findLocationById, flyToLocation } from './locations.js';
 import { FEATURED_LOCATIONS } from './constants.js';
-import { schedulePitchUpdate } from './pitch.js';
+import { schedulePitchUpdate, animatePitchTo } from './pitch.js';
+import { animateFovTo } from './fov.js';
 import { scheduleSpin } from './spin.js';
 import { scheduleTerrainUpdate } from './terrain.js';
 import { applyCommonScene, setOverlayVisibility, syncProjectionState, syncToggleState, syncViewState } from './scene.js';
@@ -24,6 +25,44 @@ function toDMS(decimal, isLat) {
   }
 
   return `${degrees}° ${minutes}' ${seconds}" ${direction}`;
+}
+
+function stepRangeValue(rangeEl, direction) {
+  const min = Number(rangeEl.min);
+  const max = Number(rangeEl.max);
+  const step = Number(rangeEl.step) || 1;
+  const current = Number(rangeEl.value);
+  const next = Math.min(max, Math.max(min, current + direction * step));
+  rangeEl.value = String(next);
+  return next;
+}
+
+function bindPanelFlyout(trigger, flyout, { onCloseAll }) {
+  const closeBtn = flyout.querySelector('.panel-flyout__close');
+  const backdrop = flyout.querySelector('.panel-flyout__backdrop');
+
+  const close = () => {
+    flyout.classList.remove('is-open');
+    flyout.setAttribute('aria-hidden', 'true');
+    trigger.setAttribute('aria-expanded', 'false');
+  };
+
+  const open = () => {
+    onCloseAll();
+    flyout.classList.add('is-open');
+    flyout.setAttribute('aria-hidden', 'false');
+    trigger.setAttribute('aria-expanded', 'true');
+  };
+
+  trigger.addEventListener('click', () => {
+    if (flyout.classList.contains('is-open')) close();
+    else open();
+  });
+
+  closeBtn?.addEventListener('click', close);
+  backdrop?.addEventListener('click', close);
+
+  return { close, isOpen: () => flyout.classList.contains('is-open') };
 }
 
 export function bindUi(ctx, router) {
@@ -53,15 +92,45 @@ export function bindUi(ctx, router) {
   });
 
   // --- Controls Toggle ---
+  const envFlyout = document.getElementById('menu-env-settings');
+  const terrainFlyout = document.getElementById('menu-terrain-settings');
+  const envTrigger = document.getElementById('btn-env-settings');
+  const terrainTrigger = document.getElementById('btn-terrain-settings');
+
+  const closeAllFlyouts = () => {
+    envFlyout?.classList.remove('is-open');
+    envFlyout?.setAttribute('aria-hidden', 'true');
+    envTrigger?.setAttribute('aria-expanded', 'false');
+    terrainFlyout?.classList.remove('is-open');
+    terrainFlyout?.setAttribute('aria-hidden', 'true');
+    terrainTrigger?.setAttribute('aria-expanded', 'false');
+  };
+
+  const envMenu = envTrigger && envFlyout
+    ? bindPanelFlyout(envTrigger, envFlyout, { onCloseAll: closeAllFlyouts })
+    : null;
+  const terrainMenu = terrainTrigger && terrainFlyout
+    ? bindPanelFlyout(terrainTrigger, terrainFlyout, { onCloseAll: closeAllFlyouts })
+    : null;
+
   const setPanelOpen = (open) => {
     elements.sidePanel.classList.toggle('is-hidden', !open);
     elements.toggleControls.style.display = open ? 'none' : '';
+    if (!open) closeAllFlyouts();
   };
 
   elements.toggleControls.addEventListener('click', () => setPanelOpen(true));
   if (elements.closeControls) {
     elements.closeControls.addEventListener('click', () => setPanelOpen(false));
   }
+
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') return;
+    if (envMenu?.isOpen() || terrainMenu?.isOpen()) {
+      closeAllFlyouts();
+      event.stopPropagation();
+    }
+  });
 
   // --- Navigation Hub & Search ---
   const updateLocationReadout = () => {
@@ -110,19 +179,51 @@ export function bindUi(ctx, router) {
   });
 
   elements.btnResetPitch.addEventListener('click', () => {
-    schedulePitchUpdate(ctx, 0);
+    animatePitchTo(ctx, 0, 1.0);
   });
 
   elements.btnResetFov.addEventListener('click', () => {
-    state.fov = 70;
-    if (ctx.viewer) {
-      ctx.viewer.camera.frustum.fov = (70 * Math.PI) / 180;
-    }
-    elements.fovRange.value = 70;
-    elements.fovValue.textContent = '70°';
+    animateFovTo(ctx, 70, 1.0);
+  });
+
+  const applyZoom = (zoom, duration = 0) => {
+    if (!ctx.map) return;
+    if (duration > 0) ctx.map.flyTo({ zoom, duration });
+    else ctx.map.jumpTo({ zoom });
+  };
+
+  elements.btnZoomDec.addEventListener('click', () => {
+    const zoom = stepRangeValue(elements.zoomRange, -1);
+    applyZoom(zoom, 0.35);
+  });
+
+  elements.btnZoomInc.addEventListener('click', () => {
+    const zoom = stepRangeValue(elements.zoomRange, 1);
+    applyZoom(zoom, 0.35);
+  });
+
+  elements.btnPitchDec.addEventListener('click', () => {
+    const pitch = stepRangeValue(elements.pitchRange, -1);
+    animatePitchTo(ctx, pitch, 0.35);
+  });
+
+  elements.btnPitchInc.addEventListener('click', () => {
+    const pitch = stepRangeValue(elements.pitchRange, 1);
+    animatePitchTo(ctx, pitch, 0.35);
+  });
+
+  elements.btnFovDec.addEventListener('click', () => {
+    const fov = stepRangeValue(elements.fovRange, -1);
+    animateFovTo(ctx, fov, 0.35);
+  });
+
+  elements.btnFovInc.addEventListener('click', () => {
+    const fov = stepRangeValue(elements.fovRange, 1);
+    animateFovTo(ctx, fov, 0.35);
   });
 
   elements.zoomRange.addEventListener('sl-input', (event) => {
+    if (event.target?.dataset?.syncing === '1') return;
     if (!ctx.map) return;
     const zoom = Number(event.target.value);
     ctx.map.jumpTo({ zoom });
@@ -178,6 +279,13 @@ export function bindUi(ctx, router) {
     applyCommonScene(ctx);
   });
 
+  // Cartography / Labels (borders, streets, names)
+  elements.labelsToggle.addEventListener('sl-change', (event) => {
+    state.labelsVisible = event.target.checked;
+    setOverlayVisibility(ctx, state.labelsVisible);
+    syncToggleState(ctx);
+  });
+
   elements.cloudsToggle.addEventListener('sl-change', (event) => {
     setCloudsEnabled(ctx, event.target.checked);
   });
@@ -196,7 +304,8 @@ export function bindUi(ctx, router) {
 
   elements.buildingsToggle.addEventListener('sl-change', (event) => {
     state.buildingsEnabled = event.target.checked;
-    ctx.map.emit('cesium-refresh-terrain');
+    ctx.buildingsLayer?.setVisible?.(state.buildingsEnabled);
+    ctx.map?.emit?.('cesium-refresh-terrain');
   });
 
   elements.waterToggle.addEventListener('sl-change', (event) => {
@@ -228,18 +337,24 @@ export function bindUi(ctx, router) {
   });
 
   // --- Map Event Sync ---
+  const syncRangeControlsFromCamera = () => {
+    if (!ctx.map) return;
+    updateLocationReadout();
+
+    const zoom = ctx.map.getZoom();
+    elements.zoomRange.dataset.syncing = '1';
+    elements.zoomRange.value = zoom;
+    delete elements.zoomRange.dataset.syncing;
+    elements.zoomValue.textContent = zoom.toFixed(1);
+
+    const pitch = ctx.map.getPitch();
+    elements.pitchRange.value = pitch;
+    elements.pitchValue.textContent = `${Math.round(pitch)}°`;
+  };
+
   if (ctx.map) {
-    ctx.map.on('move', () => {
-      updateLocationReadout();
-      
-      const zoom = ctx.map.getZoom();
-      elements.zoomRange.value = zoom;
-      elements.zoomValue.textContent = zoom.toFixed(1);
-      
-      const pitch = ctx.map.getPitch();
-      elements.pitchRange.value = pitch;
-      elements.pitchValue.textContent = `${Math.round(pitch)}°`;
-    });
+    ctx.map.on('move', syncRangeControlsFromCamera);
+    ctx.map.on('zoom', syncRangeControlsFromCamera);
   }
 
   // --- Initial Sync ---
@@ -250,6 +365,8 @@ export function bindUi(ctx, router) {
     elements.lightToggle.checked = state.lighting === 'night';
     
     elements.atmosToggle.checked = state.atmosphereEnabled;
+    elements.labelsToggle.checked = state.labelsVisible && state.supportsCartographyToggle;
+    elements.labelsToggle.disabled = !state.supportsCartographyToggle;
     elements.cloudsToggle.checked = state.cloudsEnabled;
     elements.spinToggle.checked = state.autoSpin;
     
@@ -300,6 +417,24 @@ export function bindUi(ctx, router) {
     });
   });
 
+  elements.btnMoonMarker.addEventListener('click', () => {
+    const on = ctx.toggleMoonMarker?.() ?? false;
+    elements.btnMoonMarker.classList.toggle('is-active', on);
+    elements.btnMoonMarker.setAttribute('aria-pressed', String(on));
+  });
+
+  elements.btnEarthMoon.addEventListener('click', () => {
+    const ok = ctx.showEarthMoon?.();
+    elements.status.textContent = ok ? 'Earth with the Moon in view...' : 'Moon not ready yet';
+    setTimeout(() => { elements.status.textContent = 'Ready'; }, 2500);
+  });
+
+  elements.btnMoon.addEventListener('click', () => {
+    const ok = ctx.locateMoon?.();
+    elements.status.textContent = ok ? 'Flying to the Moon...' : 'Moon not ready yet';
+    setTimeout(() => { elements.status.textContent = 'Ready'; }, 2500);
+  });
+
   elements.btnFullscreen.addEventListener('click', () => {
     if (!document.fullscreenElement) document.documentElement.requestFullscreen();
     else document.exitFullscreen();
@@ -310,15 +445,22 @@ export function bindUi(ctx, router) {
   });
 
   elements.btnLockAxis.addEventListener('click', () => {
-    state.fixedAxis = !state.fixedAxis;
-    elements.btnLockAxis.classList.toggle('is-active', state.fixedAxis);
-    if (ctx.viewer) {
-      ctx.viewer.scene.screenSpaceCameraController.constrainedAxis = state.fixedAxis ? ctx.Cesium.Cartesian3.UNIT_Z : undefined;
-    }
+    // Cinematic mode: keep the camera fully unlocked (no fixed axis).
+    state.fixedAxis = false;
+    elements.btnLockAxis.classList.remove('is-active');
+    try {
+      if (ctx.viewer) ctx.viewer.scene.screenSpaceCameraController.constrainedAxis = undefined;
+    } catch (e) {}
   });
 
-  elements.btnZoomIn.addEventListener('click', () => ctx.map?.flyTo({ zoom: ctx.map.getZoom() + 1 }));
-  elements.btnZoomOut.addEventListener('click', () => ctx.map?.flyTo({ zoom: ctx.map.getZoom() - 1 }));
+  elements.btnZoomIn.addEventListener('click', () => {
+    const zoom = Math.min(22, ctx.map.getZoom() + 1);
+    ctx.map?.flyTo({ zoom, duration: 0.35 });
+  });
+  elements.btnZoomOut.addEventListener('click', () => {
+    const zoom = Math.max(0, ctx.map.getZoom() - 1);
+    ctx.map?.flyTo({ zoom, duration: 0.35 });
+  });
 
   renderLocations();
   setPanelOpen(false);

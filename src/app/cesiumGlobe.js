@@ -4,15 +4,25 @@ import {
   deg, 
   rad, 
   createEmitter,
-  cameraCenterLngLat
+  cameraCenterLngLat,
+  MIN_VIEW_RANGE_M,
+  MAX_VIEW_RANGE_M
 } from './cesiumUtils.js';
 import { addSunCameraLensEffect } from './sunPostProcess.js';
-import { loadTerrain, loadBuildings, updateTerrainExaggeration } from './cesiumAssets.js';
+import { addPhysicalSun } from './sunPhysical.js';
+import { locateMoon, showEarthWithMoon } from './cesiumMoonView.js';
+import { createMoonMarker } from './moonMarker.js';
+import { loadTerrain, updateTerrainExaggeration } from './cesiumAssets.js';
+import { createHybridBuildings } from './buildingsHybrid.js';
 import { configureAtmosphere, updateSkyboxFade } from './cesiumAtmosphere.js';
 import { configureInteraction, syncCameraToState } from './cesiumInteraction.js';
 import { createSkyBox, buildSkyboxFadeSources } from './cesiumSkybox.js';
 import { createScaledMoon } from './cesiumMoon.js';
+import { addAtmosphereRim } from './atmosphereRim.js';
+import { addHybridCloudLayers } from './cloudsHybrid.js';
 import { createMapAdapter } from './cesiumAdapter.js';
+import { configureCesiumCartography } from './cesiumCartography.js';
+import { ESRI_WORLD_IMAGERY_TILES } from '../config/endpoints.js';
 
 // Import skybox images to let Vite handle the paths/loading
 import skyPX from '../assets/images/skybox_1/px.jpg';
@@ -77,8 +87,21 @@ export async function initCesiumGlobe(ctx, containerEl, initialView) {
     selectionIndicator: false,
     timeline: false,
     vrButton: false,
+    // Explicit base imagery: the default (Cesium ion / Bing) needs a valid ion token,
+    // and without one the base layer never becomes ready so the globe never draws.
+    baseLayer: new Cesium.ImageryLayer(
+      new Cesium.UrlTemplateImageryProvider({
+        url: ESRI_WORLD_IMAGERY_TILES[0],
+        maximumLevel: 19,
+        credit: new Cesium.Credit('Imagery © Esri, Maxar, Earthstar Geographics')
+      })
+    ),
     globe: new Cesium.Globe(Cesium.Ellipsoid.WGS84)
   });
+
+  // Use a resilient render loop: Cesium's default loop stops permanently on a single render error.
+  // We want to survive transient 0x0 canvas frames (which can happen during layout/fullscreen changes).
+  viewer.useDefaultRenderLoop = false;
 
   // Performance & Quality Optimization Pipeline
   viewer.resolutionScale = window.devicePixelRatio || 1.0; 
@@ -88,9 +111,12 @@ export async function initCesiumGlobe(ctx, containerEl, initialView) {
   viewer.scene.globe.depthTestAgainstTerrain = true;
 
   // Interaction & Controls Setup
-  configureInteraction(viewer);
+  const cleanupInteraction = configureInteraction(viewer);
+  const cartography = configureCesiumCartography(viewer);
+  // Expose a hook for shared UI logic (scene.js) to toggle cartography.
+  ctx.setCartographyVisible = cartography?.setVisible;
 
-  let buildings = null;
+  let buildingsLayer = null;
   const refreshTerrain = async () => {
     // 1. Terrain & Water Mask
     if (ctx.state.terrainEnabled) {
@@ -99,13 +125,12 @@ export async function initCesiumGlobe(ctx, containerEl, initialView) {
       viewer.terrainProvider = new Cesium.EllipsoidTerrainProvider();
     }
 
-    // 2. 3D Buildings
-    if (!buildings) {
-      buildings = await loadBuildings(viewer);
+    // 2. Hybrid 3D buildings (Google mesh + OSM footprint fallback)
+    if (!buildingsLayer) {
+      buildingsLayer = await createHybridBuildings(viewer, ctx);
+      ctx.buildingsLayer = buildingsLayer;
     }
-    if (buildings) {
-      buildings.show = ctx.state.buildingsEnabled;
-    }
+    buildingsLayer?.setVisible(ctx.state.buildingsEnabled);
     
     updateTerrainExaggeration(viewer, ctx.state.terrainExaggeration || 1.15);
   };
@@ -130,9 +155,44 @@ export async function initCesiumGlobe(ctx, containerEl, initialView) {
   viewer.scene.sunBloom = false;
   viewer.scene.sun.glowFactor = 0;
 
+  // Add a depth-writing occluder slightly above the globe so the native
+  // atmosphere rim can occlude the Moon and other scene geometry.
+  addAtmosphereRim(viewer, { offset: 0.002 });
+
+  // Hybrid clouds: satellite 2D shell at distance, local 3D volumetrics up close.
+  viewer._cloudLoadPromise = addHybridCloudLayers(viewer, { visible: !!ctx.state.cloudsEnabled })
+    .then((cloudLayers) => {
+      viewer._cloudLayers = cloudLayers;
+      return cloudLayers;
+    })
+    .catch((e) => {
+      console.warn('Could not add hybrid cloud layers at startup:', e);
+      viewer._cloudLayers = null;
+      throw e;
+    });
+
   const moonTextureUrl = viewer.scene.moon?.textureUrl;
-  viewer.scene.moon = createScaledMoon(MOON_SCALE, MOON_DISTANCE_SCALE, moonTextureUrl);
-  viewer.scene.moon.show = true;
+  // Disable Cesium's built-in moon; we render a custom scaled primitive instead.
+  if (viewer.scene.moon) {
+    viewer.scene.moon.show = false;
+  }
+  const moon = createScaledMoon(MOON_SCALE, MOON_DISTANCE_SCALE, moonTextureUrl);
+  viewer.scene.primitives.add(moon.primitive);
+  moon.primitive.show = true;
+  ctx.locateMoon = () => locateMoon(ctx, viewer, moon.primitive);
+  ctx.showEarthMoon = () => showEarthWithMoon(ctx, viewer, moon.primitive);
+  const moonMarker = createMoonMarker(
+    viewer,
+    containerEl,
+    moon.primitive,
+    Cesium.Ellipsoid.MOON.maximumRadius * MOON_SCALE
+  );
+  ctx.toggleMoonMarker = () => moonMarker.toggle();
+  viewer.scene.preRender.addEventListener((scene, time) => {
+    if (moon.primitive.show) {
+      moon._updateModelMatrix(time);
+    }
+  });
   // Natural Palette: Improved horizon fade to remove "plastic" feel
   configureAtmosphere(viewer, {
     thicknessScale: ATMOSPHERE_THICKNESS_SCALE,
@@ -193,38 +253,45 @@ export async function initCesiumGlobe(ctx, containerEl, initialView) {
   // Add Sun Camera Lens Effect
   const lensTime0 = performance.now() / 1000;
   try {
-    addSunCameraLensEffect(viewer, lensTime0, (visible) => {
+    const onSunVisible = (visible) => {
       raysVisible = !!visible;
       if (raysVisible) {
         lastRaysVisibleAt = performance.now();
-        viewer.scene.moon.show = true;
+        moon.primitive.show = true;
       }
-    });
+    };
+    // 'both' (default): refracted, glaring physical sun + a camera lens layer (spikes, ghosts).
+    // 'physical': eye view only. 'lens': the legacy lens-flare-only look.
+    const sunMode = viewSettings?.sunMode;
+    if (sunMode === 'lens') {
+      addSunCameraLensEffect(viewer, lensTime0, onSunVisible);
+    } else {
+      const lensStrength = sunMode === 'physical' ? 0 : (viewSettings?.sunLensStrength ?? 1.0);
+      addPhysicalSun(viewer, onSunVisible, { lensStrength });
+    }
   } catch (e) {
     console.warn('Could not add sun camera lens stage:', e);
   }
 
-  // Camera constraints
+  // Camera constraints — stop before clipping through the globe surface.
   try {
     const cameraController = viewer.scene.screenSpaceCameraController;
     cameraController.enableCollisionDetection = true;
-    cameraController.minimumZoomDistance = 120.0;
-    cameraController.maximumZoomDistance = 100_000_000.0;
+    cameraController.minimumZoomDistance = MIN_VIEW_RANGE_M;
+    cameraController.maximumZoomDistance = MAX_VIEW_RANGE_M;
 
-    // Enable RMB camera actions for smooth native tilting.
+    // Wheel zoom handled in configureInteraction (consistent range-based zoom).
     cameraController.tiltEventTypes = [
       Cesium.CameraEventType.RIGHT_DRAG,
       Cesium.CameraEventType.MIDDLE_DRAG,
       { eventType: Cesium.CameraEventType.LEFT_DRAG, modifier: Cesium.KeyboardEventModifier.CTRL }
     ];
     cameraController.lookEventTypes = [];
-    cameraController.zoomEventTypes = [
-      Cesium.CameraEventType.WHEEL,
-      Cesium.CameraEventType.PINCH
-    ];
+    cameraController.zoomEventTypes = [];
+    cameraController.enableZoom = false;
 
-    // Ensure the camera remains upright to prevent "violent spinning" at poles.
-    cameraController.constrainedAxis = Cesium.Cartesian3.UNIT_Z;
+    // Leave axis unconstrained to allow infinite tumbling (custom trackball rotation).
+    cameraController.constrainedAxis = undefined;
   } catch (e) {}
 
   // Apply initial FOV from state
@@ -278,6 +345,27 @@ export async function initCesiumGlobe(ctx, containerEl, initialView) {
 
     emitter.emit('render');
 
+    // Keep cartography detail level in sync with camera height.
+    try {
+      cartography?.update?.();
+    } catch (e) {}
+
+    // 3D compass: follow camera yaw/pitch/roll (visualized as a vintage compass).
+    try {
+      const model = ctx.elements?.compass3dModel;
+      if (model) {
+        // Heading: rotate compass opposite to camera so "N" indicates world-north direction on screen.
+        const yaw = -viewer.camera.heading;
+        // Pitch/Roll: tilt with the camera for a responsive 3D feel.
+        const pitch = viewer.camera.pitch;
+        const roll = viewer.camera.roll;
+
+        model.style.setProperty('--compass-yaw', `${yaw}rad`);
+        model.style.setProperty('--compass-pitch', `${pitch}rad`);
+        model.style.setProperty('--compass-roll', `${roll}rad`);
+      }
+    } catch (e) {}
+
     const keepDark = raysVisible || (now - lastRaysVisibleAt) < SKYBOX_BRIGHT_HOLD_MS;
     skyboxFadeTarget = keepDark ? 0.0 : 1.0;
     const fadeSpeed = skyboxFadeTarget < skyboxFade ? SKYBOX_FADE_OUT_SPEED : SKYBOX_FADE_IN_SPEED;
@@ -300,6 +388,38 @@ export async function initCesiumGlobe(ctx, containerEl, initialView) {
       fireMoveEndSoon();
     }
   });
+
+  // Custom render loop (see note above).
+  let renderRaf = 0;
+  let lastRenderErrorAt = 0;
+  const renderLoop = () => {
+    if (destroyed) return;
+    renderRaf = window.requestAnimationFrame(renderLoop);
+    try {
+      viewer.resize();
+      viewer.render();
+    } catch (e) {
+      const msg = String(e?.message || e || '');
+      const isZeroSize =
+        msg.includes('Expected width to be greater than 0') ||
+        msg.includes('Expected height to be greater than 0') ||
+        msg.includes('actual value was 0');
+      const isRecoverable =
+        isZeroSize ||
+        msg.includes('offsetInVertices') ||
+        msg.includes('vertex array size') ||
+        msg.includes('normalized result is not a number');
+      // Ignore transient layout / CloudCollection buffer errors; keep loop running.
+      if (!isRecoverable) {
+        const now = performance.now();
+        if (now - lastRenderErrorAt > 1500) {
+          lastRenderErrorAt = now;
+          console.warn('Cesium render error (continuing):', e);
+        }
+      }
+    }
+  };
+  renderRaf = window.requestAnimationFrame(renderLoop);
 
   const clickHandler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
   clickHandler.setInputAction((movement) => {
@@ -331,6 +451,21 @@ export async function initCesiumGlobe(ctx, containerEl, initialView) {
     destroyed = true;
     try {
       window.clearTimeout(moveEndTimer);
+    } catch (e) {}
+    try {
+      window.cancelAnimationFrame(renderRaf);
+    } catch (e) {}
+    try {
+      cleanupInteraction?.();
+    } catch (e) {}
+    try {
+      cartography?.destroy?.();
+    } catch (e) {}
+    try {
+      moonMarker.destroy();
+    } catch (e) {}
+    try {
+      buildingsLayer?.destroy?.();
     } catch (e) {}
     try {
       clickHandler.destroy();

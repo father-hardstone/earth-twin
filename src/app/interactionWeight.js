@@ -31,20 +31,23 @@ export function applyInteractionWeight(ctx) {
       const ssc = ctx.viewer.scene.screenSpaceCameraController;
       // Let Cesium handle left-drag globe rotation natively — it orbits the
       // camera properly in 3D without the pole-clipping our old jumpTo handler had.
-      ssc.enableRotate = true;
+      ssc.enableRotate = false;
       ssc.enableLook = false;
       // Allow native tilt (RMB) but tune it for the "heavy" feel.
       ssc.enableTilt = true;
       ssc.enableTranslate = false;
-      
-      // Ensure the camera remains upright to prevent "violent spinning" at poles.
-      ssc.constrainedAxis = Cesium.Cartesian3.UNIT_Z;
+      ssc.enableZoom = false;
+      ssc.zoomEventTypes = [];
+      ssc.constrainedAxis = undefined;
 
-      // Premium "Heavy" Feel: High inertia for an animated, weighted experience.
-      ssc.maximumMovementRatio = 0.08;
-      ssc.inertiaSpin = 0.98;
-      ssc.inertiaTilt = 0.97;
-      ssc.inertiaZoom = 0.85;
+      // Cinematic caps: tight rotation + laxer zoom.
+      ssc.maximumMovementRatio = 0.12;
+      ssc.inertiaSpin = 0.92;
+      ssc.inertiaTilt = 0.92;
+      ssc.inertiaZoom = 0.78;
+      // Rotate rates only apply when enableRotate=true.
+      ssc.maximumZoomRate = 600000;
+      ssc.minimumZoomRate = 20;
     } catch (e) {}
   }
 
@@ -63,7 +66,8 @@ export function applyInteractionWeight(ctx) {
   ctx.cameraController = {
     setPitch: (pitch) => {
       if (isOrientationLocked()) return;
-      const targetPitchRad = Cesium.Math.toRadians(clamp(Number(pitch), 0, 89.99) - 90);
+      const weighted = clamp(Number(pitch), 0, 89.99) * 0.7;
+      const targetPitchRad = Cesium.Math.toRadians(weighted - 90);
       ctx.viewer.camera.setView({
         orientation: {
           heading: ctx.viewer.camera.heading,

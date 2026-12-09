@@ -93,7 +93,7 @@ export class SkyTextureLayer {
         // yaw rotates around Y, pitch around X (negative to match screen-space pitch direction)
         d = rotY(u_yaw) * (rotX(u_pitch) * d);
         vec2 suv = equirectUv(d);
-        vec4 c = texture2D(u_tex, suv);
+        vec4 c = texture(u_tex, suv);
         // Subtle lift for stars.
         float lum = max(max(c.r, c.g), c.b);
         c.rgb = mix(c.rgb, vec3(lum), 0.1);

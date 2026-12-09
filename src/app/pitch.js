@@ -17,3 +17,19 @@ export function schedulePitchUpdate(ctx, pitch) {
     }
   });
 }
+
+export function animatePitchTo(ctx, pitch, durationSec = 1.0) {
+  const { map } = ctx;
+  if (!map) return;
+
+  try {
+    if (typeof map.flyTo === 'function') {
+      map.flyTo({ pitch, duration: durationSec });
+      return;
+    }
+  } catch (error) {
+    console.warn('Pitch animation failed:', error);
+  }
+
+  schedulePitchUpdate(ctx, pitch);
+}

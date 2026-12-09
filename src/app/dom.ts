@@ -23,6 +23,12 @@ export type DomRefs = {
   btnResetZoom: HTMLButtonElement;
   btnResetPitch: HTMLButtonElement;
   btnResetFov: HTMLButtonElement;
+  btnZoomDec: HTMLButtonElement;
+  btnZoomInc: HTMLButtonElement;
+  btnPitchDec: HTMLButtonElement;
+  btnPitchInc: HTMLButtonElement;
+  btnFovDec: HTMLButtonElement;
+  btnFovInc: HTMLButtonElement;
 
   zoomRange: SlRange;
   pitchRange: SlRange;
@@ -30,6 +36,7 @@ export type DomRefs = {
 
   cloudsToggle: SlSwitch;
   atmosToggle: SlSwitch;
+  labelsToggle: SlSwitch;
   spinToggle: SlSwitch;
   viewDark: SlSwitch;
   projToggle: SlSwitch;
@@ -49,10 +56,15 @@ export type DomRefs = {
   backToLandingBtn: HTMLElement;
   btnCapture: HTMLButtonElement;
   btnLockAxis: HTMLButtonElement;
+  btnMoon: HTMLButtonElement;
+  btnEarthMoon: HTMLButtonElement;
+  btnMoonMarker: HTMLButtonElement;
   btnZoomIn: HTMLButtonElement;
   btnZoomOut: HTMLButtonElement;
   btnResetNorth: HTMLButtonElement;
   btnFullscreen: HTMLButtonElement;
+  compass3d: HTMLElement;
+  compass3dModel: HTMLElement;
   dayNightContainer: HTMLElement;
 
   locations: HTMLElement;
@@ -76,6 +88,12 @@ export function getDomRefs(): DomRefs {
     btnResetZoom: req('#btn-reset-zoom'),
     btnResetPitch: req('#btn-reset-pitch'),
     btnResetFov: req('#btn-reset-fov'),
+    btnZoomDec: req('#btn-zoom-dec'),
+    btnZoomInc: req('#btn-zoom-inc'),
+    btnPitchDec: req('#btn-pitch-dec'),
+    btnPitchInc: req('#btn-pitch-inc'),
+    btnFovDec: req('#btn-fov-dec'),
+    btnFovInc: req('#btn-fov-inc'),
 
     zoomRange: req('#zoom-range'),
     pitchRange: req('#pitch-range'),
@@ -83,6 +101,7 @@ export function getDomRefs(): DomRefs {
 
     cloudsToggle: req('#clouds-toggle'),
     atmosToggle: req('#atmos-toggle'),
+    labelsToggle: req('#labels-toggle'),
     spinToggle: req('#spin-toggle'),
     viewDark: req('#view-dark'),
     projToggle: req('#proj-toggle'),
@@ -102,10 +121,15 @@ export function getDomRefs(): DomRefs {
     backToLandingBtn: req('#back-to-landing'),
     btnCapture: req('#btn-capture'),
     btnLockAxis: req('#btn-lock-axis'),
+    btnMoon: req('#btn-moon'),
+    btnEarthMoon: req('#btn-earth-moon'),
+    btnMoonMarker: req('#btn-moon-marker'),
     btnZoomIn: req('#btn-zoom-in'),
     btnZoomOut: req('#btn-zoom-out'),
     btnResetNorth: req('#btn-reset-north'),
     btnFullscreen: req('#btn-fullscreen'),
+    compass3d: req('#compass-3d'),
+    compass3dModel: req('#compass-3d-model'),
     dayNightContainer: req('#day-night-container'),
 
     locations: req('#locations'),

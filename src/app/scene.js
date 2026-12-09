@@ -7,105 +7,6 @@ function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value));
 }
 
-function attachAtmosphereOverlayUpdater(ctx) {
-  const { map } = ctx;
-  const mapEl = document.getElementById('map');
-  if (!map || !mapEl) return () => {};
-  if (ctx.renderer !== 'maplibre') return () => {};
-
-  const update = () => {
-    try {
-      const zoom = map.getZoom?.() ?? 1;
-      const pitch = map.getPitch?.() ?? 0;
-
-      // MapLibre Globe Projection geometry alignment:
-      // We need to match the 3D sphere's silhouette on the 2D screen.
-      const transform = map.transform;
-      if (!transform) return;
-
-      const w = mapEl.clientWidth || transform.width || 1;
-      const h = mapEl.clientHeight || transform.height || 1;
-
-      // Use projection-based measurement for the globe silhouette.
-      // This stays stable when rotating longitude (previous math drifted).
-      const center = map.getCenter?.();
-      const centerLng = center?.lng ?? 0;
-      const centerLat = center?.lat ?? 0;
-
-      const metrics = estimateGlobeScreenMetrics(map, centerLat, centerLng);
-      // IMPORTANT: radiusPx must be derived from the projection only.
-      // Any extra "shrink" heuristics will desync the haze from the globe when zooming.
-      const radiusPx = (metrics.radiusPx ?? Math.min(w, h) * 0.32);
-      const yShiftPx = metrics.yShiftPx ?? 0;
-
-// Sun tracking: Calculate Sun's screen center for the glow gradient.
-// Using current map state ensures stability and prevents constant spinning/waving artifacts.
-const sunPos = getSubsolarPoint(new Date());
-const sunScreenPos = map.project([sunPos.lon, sunPos.lat]);
-
-let sunOffsetX = sunScreenPos.x - w / 2;
-let sunOffsetY = sunScreenPos.y - h / 2;
-
-// Eclipse Check: If the projected sun position is too close to the map center (w/2, h/2), 
-// it suggests an occlusion effect or being viewed edge-on, reducing visibility proportionally.
-const eclipseThreshold = radiusPx * 0.95; // Defines how close to the globe center it needs to be for dimming.
-const dist = Math.hypot(sunScreenPos.x - w / 2, sunScreenPos.y - h / 2);
-
-if (dist < eclipseThreshold) {
-  // Dimming factor: Scales offsets down when distance is small (close to center/eclipsed).
-  const occlusionFactor = Math.max(0, 1 - dist / eclipseThreshold);
-  sunOffsetX *= occlusionFactor;
-  sunOffsetY *= occlusionFactor;
-}
-
-// Pass the full calculated offsets for maximum natural flow and avoid artificial clamping artifacts.
-let gx = sunOffsetX;
-let gy = sunOffsetY;
-
-      // 5. Visual refinement
-      const zoomN = clamp((zoom - 1) / 15, 0, 1);
-      const pitchN = clamp(pitch / 89.99, 0, 1);
-
-      // Keep the haze slightly larger than the globe, but scale by ratio (not fixed pixels)
-      // so it zooms in/out with the exact same factor as the globe silhouette.
-      const padRatio = clamp(0.022 - zoom * 0.001, 0.006, 0.024);
-      const finalRadiusPx = radiusPx * (1 + padRatio);
-
-      const opacity = 0.55 + clamp((zoom - 1.5) / 10, 0, 1) * 0.25 + pitchN * 0.25;
-
-      mapEl.style.setProperty('--atmos-y-shift', `${yShiftPx.toFixed(2)}px`);
-      mapEl.style.setProperty('--atmos-glow-x', `${gx.toFixed(2)}px`);
-      mapEl.style.setProperty('--atmos-glow-y', `${gy.toFixed(2)}px`);
-      mapEl.style.setProperty('--atmos-scale', `1`);
-      mapEl.style.setProperty('--atmos-opacity', `${clamp(opacity, 0, 1).toFixed(3)}`);
-      mapEl.style.setProperty('--atmos-radius-px', `${finalRadiusPx.toFixed(2)}px`);
-
-      // Atmosphere visual properties
-      mapEl.style.setProperty('--atmos-hue', `${(8 + pitchN * 6 + zoomN * 4).toFixed(2)}deg`);
-      mapEl.style.setProperty('--atmos-sat', `${(1.12 + pitchN * 0.08 + zoomN * 0.06).toFixed(3)}`);
-      mapEl.style.setProperty('--atmos-contrast', `${(1.05 + pitchN * 0.03).toFixed(3)}`);
-      mapEl.style.setProperty('--atmos-brightness', `${(1.04 + pitchN * 0.02).toFixed(3)}`);
-
-      // Gradient alpha knobs (Limb brightening: lighter center, denser edge)
-      mapEl.style.setProperty('--atmos-core', `${(0.06 + pitchN * 0.04).toFixed(3)}`);
-      mapEl.style.setProperty('--atmos-mid', `${(0.18 + pitchN * 0.06 + zoomN * 0.04).toFixed(3)}`);
-      mapEl.style.setProperty('--atmos-edge', `${(0.42 + pitchN * 0.14 + zoomN * 0.1).toFixed(3)}`);
-      mapEl.style.setProperty('--atmos-cap', `${(0.12 + pitchN * 0.08 + zoomN * 0.06).toFixed(3)}`);
-    } catch (e) {
-      console.warn('Atmosphere update failed:', e);
-    }
-  };
-
-  map.on('render', update);
-  update();
-
-  return () => {
-    try {
-      map.off('render', update);
-    } catch (e) {}
-  };
-}
-
 export function enforceOrientationConstraints(ctx) {
   const { map, state, elements } = ctx;
   const hardLock = state.projection === 'flat' || state.currentView === VIEW.DARK;
@@ -245,16 +146,21 @@ export function applyCommonScene(ctx) {
     const mapEl = document.getElementById('map');
     if (mapEl) mapEl.classList.toggle('atmosphere-on', atmosphereActive);
     applyLighting(ctx);
+
+    // Sync 3D cloud visibility in Cesium
+    if (ctx.viewer && ctx.viewer._cloudLayers) {
+      try {
+        if (typeof ctx.viewer._cloudLayers.setVisible === 'function') {
+          ctx.viewer._cloudLayers.setVisible(Boolean(state.cloudsEnabled));
+        }
+      } catch (e) {
+        console.warn('Failed to sync Cesium cloud visibility:', e);
+      }
+    }
     return;
   }
   if (!map) return;
   const styleLoaded = Boolean(map.isStyleLoaded?.());
-
-  // Ensure we don't leak the overlay listener across map lifecycle changes.
-  // (e.g., style switches or hot reloads).
-  if (ctx.atmosphereOverlayUnsub && typeof ctx.atmosphereOverlayUnsub !== 'function') {
-    ctx.atmosphereOverlayUnsub = null;
-  }
 
   // Apply projection. Some versions of MapLibre ignore the initial constructor option
   // or require it to be reapplied after the style has loaded.
@@ -275,16 +181,8 @@ export function applyCommonScene(ctx) {
   const mapEl = document.getElementById('map');
   if (mapEl) mapEl.classList.toggle('atmosphere-on', atmosphereActive);
 
-  // Ensure the (2D) globe-only fog/tint overlay is correctly registered and reactive.
-  if (ctx.atmosphereOverlayUnsub) {
-    try { ctx.atmosphereOverlayUnsub(); } catch (e) {}
-    ctx.atmosphereOverlayUnsub = null;
-  }
-  
+  // Apply a blue tint directly to the satellite tiles to fake atmospheric scattering
   if (atmosphereActive) {
-    ctx.atmosphereOverlayUnsub = attachAtmosphereOverlayUpdater(ctx);
-    
-    // Apply a blue tint directly to the satellite tiles to fake atmospheric scattering
     try {
       if (map.getLayer('satellite-imagery')) {
         map.setPaintProperty('satellite-imagery', 'raster-hue-rotate', 8); // Shift towards blue
@@ -358,6 +256,13 @@ export function applyCommonScene(ctx) {
 export function setOverlayVisibility(ctx, visible) {
   const { map, state } = ctx;
   const enabled = visible && state.supportsCartographyToggle;
+
+  // Cesium cartography: toggle imagery overlay if configured.
+  if (ctx.renderer === 'cesium') {
+    try {
+      ctx.setCartographyVisible?.(enabled);
+    } catch (e) {}
+  }
 
   state.overlayLayerIds.forEach((layerId) => {
     try {

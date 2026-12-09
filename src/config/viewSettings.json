@@ -1,4 +1,6 @@
 {
+  "sunMode": "both",
+  "sunLensStrength": 1.0,
   "skyDarknessBrightness": 0,
   "moonScale": 4.6,
   "moonDistanceScale": 3.00,
