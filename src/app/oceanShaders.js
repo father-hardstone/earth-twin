@@ -150,8 +150,16 @@ export const OCEAN_COMMON = `
     vec3 body = vec3(0.03, 0.21, 0.37) * (0.30 + 0.70 * diff) * day + vec3(0.002, 0.008, 0.022) * (1.0 - day);
     float bodyW = 0.5 * (1.0 - F);
 
-    float alpha = clamp(F + glint + bodyW, 0.0, 1.0);
-    vec3 add = sky * F + sunCol * glint + body * bodyW;
+    // Warm light on wave faces: near sunset the sky around the Sun is orange, so every slope that leans
+    // toward it is lit with that colour (diffuse, soft), while slopes leaning away stay in the cool shade.
+    float lean = dot(N, L) - sunUp;                         // > 0 where the wave face tilts toward the Sun
+    float twiWarm = smoothstep(-0.12, 0.0, sunUp) * (1.0 - smoothstep(0.12, 0.42, sunUp));
+    float faceWarm = twiWarm * smoothstep(-0.01, 0.10, lean);
+    vec3 warmCol = mix(vec3(1.0, 0.36, 0.12), vec3(1.0, 0.62, 0.30), smoothstep(-0.05, 0.25, sunUp));
+    vec3 warm = warmCol * faceWarm * 0.30 * (1.0 - 0.5 * F);
+
+    float alpha = clamp(F + glint + bodyW + faceWarm * 0.30, 0.0, 1.0);
+    vec3 add = sky * F + sunCol * glint + body * bodyW + warm;
     return vec4(add, alpha);
   }
 `;

@@ -13,7 +13,7 @@ export function addAtmosphereRim(viewer, opts = {}) {
   // Cesium's SkyAtmosphere outer shell is 1.025x the ellipsoid. From above that shell the
   // occluder grows to match it, so the Sun/Moon are hidden behind the whole glow, not just
   // behind the solid planet.
-  const atmosphereScale = Number.isFinite(opts.atmosphereScale) ? opts.atmosphereScale : 1.025;
+  const atmosphereScale = Number.isFinite(opts.atmosphereScale) ? opts.atmosphereScale : 1.002;
   const growAboveMeters = Number.isFinite(opts.growAboveMeters) ? opts.growAboveMeters : 250_000;
   const stacks = opts.stacks || 64;
   const slices = opts.slices || 64;
