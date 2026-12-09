@@ -4,3 +4,7 @@ dist
 .npm-cache
 .gemini
 *.log
+
+.claude/
+.vite
+*.local
