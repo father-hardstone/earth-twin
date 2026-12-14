@@ -6,6 +6,9 @@ export function clamp(value, min, max) {
 
 export const MIN_VIEW_RANGE_M = 5; // close enough to watch 3D waves from just above the sea
 export const MAX_VIEW_RANGE_M = 100_000_000;
+// Zoom is how close the camera is to what it looks at: 0 = 20,000 km away, each step up halves the distance.
+export const MIN_ZOOM = -2.3;
+export const MAX_ZOOM = 21.9;
 
 export function deg(rad) {
   return (rad * 180) / Math.PI;
@@ -21,14 +24,14 @@ export function smoothstep(edge0, edge1, x) {
 }
 
 export function zoomToHeight(zoom) {
-  const z = clamp(Number(zoom ?? 0), -2, 22);
+  const z = clamp(Number(zoom ?? 0), MIN_ZOOM, MAX_ZOOM);
   // ~5 m floor (zoom 22) — matches the collision minimum; prevents clipping through the globe.
   return clamp(20_000_000 / 2 ** z, MIN_VIEW_RANGE_M, MAX_VIEW_RANGE_M);
 }
 
 export function heightToZoom(height) {
   const h = clamp(Number(height ?? 20_000_000), MIN_VIEW_RANGE_M, MAX_VIEW_RANGE_M);
-  return clamp(Math.log2(20_000_000 / h), -2, 22);
+  return clamp(Math.log2(20_000_000 / h), MIN_ZOOM, MAX_ZOOM);
 }
 
 export function cameraCenterLngLat(scene) {

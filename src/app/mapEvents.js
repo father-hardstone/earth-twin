@@ -1,4 +1,3 @@
-import { updateHud } from './hud.js';
 import { removePopup, showPopup } from './popups.js';
 import { scheduleSpin } from './spin.js';
 import { updateTerrainForZoom } from './terrain.js';
@@ -9,7 +8,7 @@ const WEB_MERCATOR_MAX_LAT = 85.05112878;
 const POLE_CLAMP_LAT = WEB_MERCATOR_MAX_LAT - 0.001;
 
 export function registerMapEvents(ctx) {
-  const { map, state, elements } = ctx;
+  const { map, state } = ctx;
 
   // --- Pole Clamp: stop at WebMercator limit ---
   // Reverts the previous "jump/rollover to the other side" behavior.
@@ -39,31 +38,17 @@ export function registerMapEvents(ctx) {
 
   map.on('movestart', () => {
     state.interacting = true;
-    if (state.spinTimeout) {
-      window.clearTimeout(state.spinTimeout);
-    }
-  });
-
-  map.on('move', () => {
-    updateHud(ctx);
   });
 
   map.on('moveend', () => {
     state.interacting = false;
-    updateHud(ctx);
     updateTerrainForZoom(ctx);
     updateCloudsForZoom(ctx);
     applyLighting(ctx);
     scheduleSpin(ctx);
   });
 
-  map.on('pitchend', () => {
-    elements.pitchRange.value = map.getPitch().toFixed(0);
-    elements.pitchValue.textContent = `${map.getPitch().toFixed(0)} deg`;
-  });
-
   map.on('zoom', () => {
-    updateHud(ctx);
     updateCloudsForZoom(ctx);
     applyLighting(ctx);
   });

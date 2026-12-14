@@ -108,67 +108,45 @@ export function renderAppShell() {
 
     <div id="map" aria-label="Interactive 3D map of Earth"></div>
 
-    <div id="api-ticker" class="api-ticker" aria-label="Data source credits">
-      <span class="ticker-label">Powered by:</span>
-      <span id="api-ticker-content" class="ticker-content"></span>
-    </div>
-
     <aside class="map-hud map-hud--right" aria-label="Map controls">
       <div class="map-hud__toolbar">
         <div id="fps-monitor" class="map-hud__chip" aria-label="Frames per second">0 FPS</div>
-        <button id="btn-capture" class="map-hud__btn" type="button" aria-label="Capture view">
-          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false">
-            <path fill="currentColor" d="M9 4l-1.5 2H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-2.5L15 4H9zm3 15a5 5 0 1 1 0-10 5 5 0 0 1 0 10zm0-2.2a2.8 2.8 0 1 0 0-5.6 2.8 2.8 0 0 0 0 5.6z"/>
-          </svg>
-        </button>
-        <button id="btn-lock-axis" class="map-hud__btn" type="button" aria-label="Toggle fixed axis">
-          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false">
-            <path fill="currentColor" d="M12 2a10 10 0 1 0 .001 20.001A10 10 0 0 0 12 2zm0 18a8 8 0 1 1 .001-16.001A8 8 0 0 1 12 20zm3.9-12.9l-5 2.1-2.1 5 5-2.1 2.1-5zm-4.1 6.9a1 1 0 1 1 0-2 1 1 0 0 1 0 2z"/>
-          </svg>
-        </button>
-        <button id="btn-moon-marker" class="map-hud__btn" type="button" aria-label="Highlight the Moon" aria-pressed="false" title="Highlight the Moon">
-          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false">
-            <circle cx="12" cy="12" r="7.5" fill="none" stroke="currentColor" stroke-width="1.8"/>
-            <path fill="currentColor" d="M12 1.5v4M12 18.5v4M1.5 12h4M18.5 12h4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
-          </svg>
-        </button>
-        <button id="btn-earth-moon" class="map-hud__btn" type="button" aria-label="Earth with the Moon in view" title="Earth with the Moon in view">
-          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false">
-            <circle cx="9" cy="14" r="6.5" fill="currentColor"/>
-            <circle cx="19" cy="6" r="2.6" fill="none" stroke="currentColor" stroke-width="1.6"/>
-          </svg>
-        </button>
-        <button id="btn-land" class="map-hud__btn" type="button" aria-label="Land on the surface" title="Land on the surface (then W/A/S/D to drive)">
-          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false">
-            <path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M12 3v11M7.5 10l4.5 4.5L16.5 10"/>
-            <path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M3 20.5h18"/>
-          </svg>
-        </button>
-        <button id="btn-sun-event" class="map-hud__btn" type="button" aria-label="Go to the nearest sunrise or sunset" title="Nearest sunrise / sunset">
-          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false">
-            <path fill="currentColor" d="M5.5 17a6.5 6.5 0 0 1 13 0z"/>
-            <path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M2 20.5h20M12 3.5v3.5M4.6 8.1l2.2 2.2M19.4 8.1l-2.2 2.2"/>
-          </svg>
-        </button>
-        <button id="btn-moon" class="map-hud__btn" type="button" aria-label="Locate the Moon" title="Locate the Moon">
-          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false">
-            <path fill="currentColor" d="M20.5 14.2A8.5 8.5 0 0 1 9.8 3.5a.75.75 0 0 0-1-.9A10 10 0 1 0 21.4 15.2a.75.75 0 0 0-.9-1z"/>
-          </svg>
-        </button>
-        <button id="btn-fullscreen" class="map-hud__btn" type="button" aria-label="Toggle fullscreen">
-          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false">
-            <path fill="currentColor" d="M7 14H5v5h5v-2H7v-3zm0-4h2V7h3V5H5v5zm10 9h-3v2h5v-5h-2v3zm0-14V7h-3v2h5V5h-2z"/>
-          </svg>
-        </button>
+        <button id="btn-view-mode" class="map-hud__btn" type="button" aria-label="View mode" data-tip="View mode" data-key="V" aria-haspopup="menu" aria-expanded="false" aria-controls="view-mode-menu"></button>
+        <span class="map-hud__gap" aria-hidden="true"></span>
+        <button id="btn-land" class="map-hud__btn" type="button" aria-label="Land on the surface, then fly with W A S D" data-tip="Land on the surface, then fly with W A S D"></button>
+        <button id="btn-sun-event" class="map-hud__btn" type="button" aria-label="Go to the nearest sunrise or sunset" data-tip="Go to the nearest sunrise or sunset"></button>
+        <span class="map-hud__gap" aria-hidden="true"></span>
+        <button id="btn-moon-marker" class="map-hud__btn" type="button" aria-label="Point out where the Moon is" data-tip="Point out where the Moon is" aria-pressed="false"></button>
+        <button id="btn-earth-moon" class="map-hud__btn" type="button" aria-label="See the Earth and the Moon together" data-tip="See the Earth and the Moon together"></button>
+        <button id="btn-moon" class="map-hud__btn" type="button" aria-label="Fly to the Moon" data-tip="Fly to the Moon"></button>
+        <span class="map-hud__gap" aria-hidden="true"></span>
+        <button id="btn-capture" class="map-hud__btn" type="button" aria-label="Save a picture of this view" data-tip="Save a picture of this view"></button>
+        <button id="btn-fullscreen" class="map-hud__btn" type="button" aria-label="Fullscreen" data-tip="Fullscreen" data-key="F"></button>
+      </div>
+      <div id="view-mode-menu" class="mode-menu" role="menu" aria-label="View mode" hidden>
+        <div id="view-mode-list"></div>
+        <label class="mode-menu__row">
+          <span><strong>Hold tilt</strong><small>Keep the angle you look down at, whatever you drag.</small></span>
+          <sl-switch id="hold-tilt"></sl-switch>
+        </label>
+        <dl class="mode-menu__help">
+          <dt>Drag</dt><dd>move over the globe, or look around near the ground</dd>
+          <dt>Right-drag</dt><dd>swing around the spot you look at</dd>
+          <dt>Wheel</dt><dd>zoom</dd>
+          <dt>W A S D</dt><dd>fly, below 100 km</dd>
+        </dl>
       </div>
       <div class="map-hud__stack" role="group" aria-label="Zoom and rotation controls">
-        <button id="btn-zoom-in" class="map-hud__btn map-hud__btn--stack" type="button" aria-label="Zoom in">+</button>
-        <button id="btn-zoom-out" class="map-hud__btn map-hud__btn--stack" type="button" aria-label="Zoom out">−</button>
-        <button id="btn-reset-north" class="map-hud__btn map-hud__btn--stack" type="button" aria-label="Reset north">▲</button>
+        <button id="btn-zoom-in" class="map-hud__btn map-hud__btn--stack" type="button" aria-label="Zoom in" data-tip="Zoom in" data-key="+" data-tip-side="left"></button>
+        <button id="btn-zoom-out" class="map-hud__btn map-hud__btn--stack" type="button" aria-label="Zoom out" data-tip="Zoom out" data-key="-" data-tip-side="left"></button>
+        <button id="btn-reset-north" class="map-hud__btn map-hud__btn--stack" type="button" aria-label="Turn to face north" data-tip="Turn to face north" data-key="N" data-tip-side="left"></button>
+        <button id="btn-tilt" class="map-hud__btn map-hud__btn--stack" type="button" aria-label="Tilt the view" data-tip="Tilt the view" data-key="T" data-tip-side="left"></button>
       </div>
     </aside>
 
-    <div id="compass-3d" class="compass-3d" aria-label="3D compass">
+    <div id="toast" class="toast" role="status"></div>
+
+    <div id="compass-3d" class="compass-3d" aria-label="3D compass" data-tip="Compass: click to face north" data-tip-side="left">
       <div class="compass-3d__shadow" aria-hidden="true"></div>
       <div class="compass-3d__stage">
         <div id="compass-3d-model" class="compass-3d__model" aria-hidden="true">
@@ -186,7 +164,7 @@ export function renderAppShell() {
       </div>
     </div>
 
-    <button id="toggle-controls" class="controls-fab" aria-label="Toggle controls panel">
+    <button id="toggle-controls" class="controls-fab" type="button" aria-label="Open the control panel">
       <svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
         <path fill-rule="evenodd" d="M10.5 1a.5.5 0 0 1 .5.5v4a.5.5 0 0 1-1 0V4H1.5a.5.5 0 0 1 0-1H10V1.5a.5.5 0 0 1 .5-.5M12 3.5a.5.5 0 0 1 .5-.5h2a.5.5 0 0 1 0 1h-2a.5.5 0 0 1-.5-.5m-6.5 2A.5.5 0 0 1 6 6v1.5h8.5a.5.5 0 0 1 0 1H6V10a.5.5 0 0 1-1 0V6a.5.5 0 0 1 .5-.5M1 8a.5.5 0 0 1 .5-.5h2a.5.5 0 0 1 0 1h-2A.5.5 0 0 1 1 8m9.5 2a.5.5 0 0 1 .5.5v4a.5.5 0 0 1-1 0V13H1.5a.5.5 0 0 1 0-1H10v-1.5a.5.5 0 0 1 .5-.5m1.5 2.5a.5.5 0 0 1 .5-.5h2a.5.5 0 0 1 0 1h-2a.5.5 0 0 1-.5-.5"/>
       </svg>
@@ -209,12 +187,17 @@ export function renderAppShell() {
         
         <div class="search-group">
           <div class="input-row">
-            <input type="text" id="input-lat" placeholder="Lat" class="search-input search-input--small">
-            <input type="text" id="input-lng" placeholder="Lng" class="search-input search-input--small">
+            <label class="coord-field"><span>Lat</span>
+              <input type="text" inputmode="decimal" id="input-lat" class="search-input" aria-label="Latitude" autocomplete="off">
+            </label>
+            <label class="coord-field"><span>Lng</span>
+              <input type="text" inputmode="decimal" id="input-lng" class="search-input" aria-label="Longitude" autocomplete="off">
+            </label>
+            <button id="btn-go-coords" class="btn-go" type="button" title="Go to these coordinates">Go</button>
           </div>
           <div class="input-row">
-            <input type="text" id="input-place" placeholder="Search place..." class="search-input">
-            <button id="btn-pin-location" class="btn-pin" title="Go to location">📍</button>
+            <input type="text" id="input-place" placeholder="Search any place" class="search-input" aria-label="Search any place" autocomplete="off">
+            <button id="btn-pin-location" class="btn-go" type="button" title="Find this place">Find</button>
           </div>
         </div>
       </section>
@@ -226,15 +209,16 @@ export function renderAppShell() {
             <div class="control-row-header">
               <span>Zoom</span>
               <div class="control-row-actions">
-                <span id="zoom-value" class="value-badge">0</span>
-                <button id="btn-reset-zoom" class="btn-reset" title="Reset Zoom">↺</button>
+                <input id="zoom-value" class="value-badge value-input" type="text" inputmode="decimal" autocomplete="off" aria-label="Zoom level" title="Click to type an exact value">
+                <button id="btn-reset-zoom" class="btn-reset" type="button" title="Reset Zoom" aria-label="Reset Zoom">↺</button>
               </div>
             </div>
             <div class="range-stepper">
               <button id="btn-zoom-dec" class="range-stepper__btn" type="button" aria-label="Decrease zoom">−</button>
-              <sl-range id="zoom-range" min="0" max="22" step="0.1" value="0"></sl-range>
+              <sl-range id="zoom-range" min="-2.3" max="21.9" step="0.01" value="2" tooltip="none" aria-label="Zoom"></sl-range>
               <button id="btn-zoom-inc" class="range-stepper__btn" type="button" aria-label="Increase zoom">+</button>
             </div>
+            <p class="control-note"><strong id="height-value">–</strong> above ground</p>
           </div>
 
           <!-- Pitch -->
@@ -242,13 +226,13 @@ export function renderAppShell() {
             <div class="control-row-header">
               <span>Pitch</span>
               <div class="control-row-actions">
-                <span id="pitch-value" class="value-badge">0°</span>
-                <button id="btn-reset-pitch" class="btn-reset" title="Reset Pitch">↺</button>
+                <input id="pitch-value" class="value-badge value-input" type="text" inputmode="decimal" autocomplete="off" aria-label="Pitch in degrees" title="Click to type an exact value">
+                <button id="btn-reset-pitch" class="btn-reset" type="button" title="Reset Pitch" aria-label="Reset Pitch">↺</button>
               </div>
             </div>
             <div class="range-stepper">
               <button id="btn-pitch-dec" class="range-stepper__btn" type="button" aria-label="Decrease pitch">−</button>
-              <sl-range id="pitch-range" min="0" max="90" step="1" value="0"></sl-range>
+              <sl-range id="pitch-range" min="0" max="89" step="0.5" value="0" tooltip="none" aria-label="Pitch"></sl-range>
               <button id="btn-pitch-inc" class="range-stepper__btn" type="button" aria-label="Increase pitch">+</button>
             </div>
           </div>
@@ -258,13 +242,13 @@ export function renderAppShell() {
             <div class="control-row-header">
               <span>Field of View</span>
               <div class="control-row-actions">
-                <span id="fov-value" class="value-badge">70°</span>
-                <button id="btn-reset-fov" class="btn-reset" title="Reset FOV">↺</button>
+                <input id="fov-value" class="value-badge value-input" type="text" inputmode="decimal" autocomplete="off" aria-label="Field of view in degrees" title="Click to type an exact value">
+                <button id="btn-reset-fov" class="btn-reset" type="button" title="Reset FOV" aria-label="Reset FOV">↺</button>
               </div>
             </div>
             <div class="range-stepper">
               <button id="btn-fov-dec" class="range-stepper__btn" type="button" aria-label="Decrease field of view">−</button>
-              <sl-range id="fov-range" min="30" max="120" step="1" value="70"></sl-range>
+              <sl-range id="fov-range" min="30" max="120" step="1" value="60" tooltip="none" aria-label="Field of view"></sl-range>
               <button id="btn-fov-inc" class="range-stepper__btn" type="button" aria-label="Increase field of view">+</button>
             </div>
           </div>
@@ -272,22 +256,17 @@ export function renderAppShell() {
           <hr class="separator" />
 
           <!-- Core Toggles -->
-          <div class="control-row">
+          <div class="control-row" data-tip="Plain dark map with place names instead of satellite pictures">
             <span>Dark Matter View</span>
             <sl-switch id="view-dark"></sl-switch>
           </div>
-          <div class="control-row">
-            <span>Globe Projection</span>
-            <sl-switch id="proj-toggle" checked></sl-switch>
-          </div>
-
-          <div id="day-night-container" class="day-night-group disabled">
-            <div class="control-row">
-              <span>Real-time Terminator</span>
+          <div id="day-night-container" class="day-night-group">
+            <div class="control-row" data-tip="The Sun moves in real time. Off: it stands still">
+              <span>Live Sun position</span>
               <sl-switch id="light-realtime"></sl-switch>
             </div>
-            <div class="control-row">
-              <span>Day/Night Lights</span>
+            <div class="control-row" data-tip="See the other half of the day">
+              <span>Swap day and night</span>
               <sl-switch id="light-toggle"></sl-switch>
             </div>
           </div>
@@ -295,7 +274,7 @@ export function renderAppShell() {
 
         <div class="settings-menus" role="group" aria-label="Additional settings">
           <button
-            id="btn-env-settings"
+            id="btn-env-settings" data-tip="Atmosphere, clouds, place names, auto-spin"
             class="settings-menu-trigger"
             type="button"
             aria-expanded="false"
@@ -307,7 +286,7 @@ export function renderAppShell() {
             </svg>
           </button>
           <button
-            id="btn-terrain-settings"
+            id="btn-terrain-settings" data-tip="Mountains and 3D buildings"
             class="settings-menu-trigger"
             type="button"
             aria-expanded="false"
@@ -342,19 +321,19 @@ export function renderAppShell() {
             </button>
           </header>
           <div class="panel-flyout__body">
-            <div class="control-row">
+            <div class="control-row" data-tip="Sky, haze and clouds. Off shows the bare planet">
               <span>Atmosphere</span>
               <sl-switch id="atmos-toggle" checked></sl-switch>
             </div>
-            <div class="control-row">
+            <div class="control-row" data-tip="Borders, place names and roads">
               <span>Cartography</span>
               <sl-switch id="labels-toggle"></sl-switch>
             </div>
-            <div class="control-row">
+            <div class="control-row" data-tip="Clouds and their shadows">
               <span>Clouds</span>
               <sl-switch id="clouds-toggle"></sl-switch>
             </div>
-            <div class="control-row">
+            <div class="control-row" data-tip="Turn the globe slowly by itself">
               <span>Auto-spin</span>
               <sl-switch id="spin-toggle"></sl-switch>
             </div>
@@ -372,16 +351,16 @@ export function renderAppShell() {
             </button>
           </header>
           <div class="panel-flyout__body">
-            <div class="control-row">
+            <div class="control-row" data-tip="Real mountains and valleys. Off makes the ground flat">
               <span>3D Terrain</span>
               <sl-switch id="terrain-toggle"></sl-switch>
             </div>
-            <div class="control-row">
+            <div class="control-row" data-tip="Buildings in cities, when you are close enough">
               <span>3D Buildings</span>
               <sl-switch id="buildings-toggle"></sl-switch>
             </div>
             <p class="control-hint">Photorealistic mesh in major cities (Google) plus OpenStreetMap footprints elsewhere.</p>
-            <div class="control-row">
+            <div class="control-row" id="water-row">
               <span>3D Water Mask</span>
               <sl-switch id="water-toggle"></sl-switch>
             </div>

@@ -18,7 +18,7 @@ export type AppState = {
   cloudsTime: number | null;
   atmosphereEnabled: boolean;
   interacting: boolean;
-  spinTimeout: number | null;
+  stopSpin: (() => void) | null;
   pendingTerrainUpdateRaf: number | null;
   pendingPitchUpdateRaf: number | null;
   overlayLayerIds: string[];
@@ -26,7 +26,6 @@ export type AppState = {
   supportsCartographyToggle: boolean;
   isFlipping: boolean;
   popup: unknown;
-  fixedAxis: boolean;
   fov: number;
   lastCameraZoom: number | null;
   height: number | null;
@@ -37,7 +36,7 @@ export function createAppState(): AppState {
     currentView: VIEW.SATELLITE,
     projection: 'globe',
     lighting: 'day',
-    realtimeLightingEnabled: false,
+    realtimeLightingEnabled: true,
     terrainEnabled: true,
     buildingsEnabled: false,
     waterMaskEnabled: false,
@@ -51,7 +50,7 @@ export function createAppState(): AppState {
     cloudsTime: null,
     atmosphereEnabled: true,
     interacting: false,
-    spinTimeout: null,
+    stopSpin: null,
     pendingTerrainUpdateRaf: null,
     pendingPitchUpdateRaf: null,
     overlayLayerIds: [],
@@ -59,7 +58,6 @@ export function createAppState(): AppState {
     supportsCartographyToggle: true,
     isFlipping: false,
     popup: null,
-    fixedAxis: false,
     fov: 60,
     lastCameraZoom: null,
     height: null

@@ -19,6 +19,52 @@ const WGS84_A = 6378137.0;
 const WGS84_B = 6356752.314245;
 const Z_SCALE = WGS84_A / WGS84_B;
 
+// Table of how much air lies between a point and the Sun: x runs over the Sun's angle (as distance to the top of the
+// atmosphere, which keeps the horizon sharp), y over height.
+const SUN_LUT = { width: 256, height: 64, R: 6378.137, RA: 6478.137 };
+SUN_LUT.horizon = Math.sqrt(SUN_LUT.RA ** 2 - SUN_LUT.R ** 2);
+
+const toHalf = (() => {
+  const f = new Float32Array(1);
+  const u = new Uint32Array(f.buffer);
+  return (v) => {
+    f[0] = v;
+    const e = ((u[0] >>> 23) & 255) - 112;
+    return e <= 0 ? 0 : e >= 31 ? 0x7bff : (e << 10) | ((u[0] >>> 13) & 1023); // positive values only
+  };
+})();
+
+function sunDepthTable() {
+  const { width, height, R, RA, horizon } = SUN_LUT;
+  const STEPS = 8;
+  const out = new Uint16Array(width * height * 4);
+  for (let y = 0; y < height; y++) {
+    const rho = (horizon * y) / (height - 1);
+    const r = Math.sqrt(rho * rho + R * R);
+    const nearest = RA - r;
+    for (let x = 0; x < width; x++) {
+      const len = nearest + ((rho + horizon - nearest) * x) / (width - 1);
+      const mu = len > 0 ? Math.max(-1, Math.min(1, (horizon * horizon - rho * rho - len * len) / (2 * r * len))) : 1;
+      const ds = len / STEPS;
+      let a = 0;
+      let b = 0;
+      let c = 0;
+      for (let i = 0; i < STEPS; i++) {
+        const t = ds * (i + 0.5);
+        const h = Math.max(0, Math.sqrt(r * r + t * t + 2 * r * t * mu) - R);
+        a += Math.exp(-h / 8.0) * ds; // Rayleigh
+        b += Math.exp(-h / 1.2) * ds; // Mie
+        c += Math.max(0, 1 - Math.abs(h - 25) / 15) * ds; // ozone
+      }
+      const o = (y * width + x) * 4;
+      out[o] = toHalf(a);
+      out[o + 1] = toHalf(b);
+      out[o + 2] = toHalf(c);
+    }
+  }
+  return out;
+}
+
 // Shared by the cloud stage and the atmosphere stage.
 const COMMON = `
   uniform sampler2D depthTexture;
@@ -37,15 +83,14 @@ const COMMON = `
   const float G = 0.76;
   const float SUN_I = 22.0;
   const int N_VIEW = 40;
-  const int N_LIGHT = 8;
   const float PI = 3.14159265;
 
   const vec3 TO_SPHERE = vec3(1.0, 1.0, ${Z_SCALE.toFixed(9)});
 
   vec2 raySphere(vec3 o, vec3 d, float r) {
     float b = dot(o, d);
-    float c = dot(o, o) - r * r;
-    float h = b * b - c;
+    float l = length(o - b * d);      // closest approach; keeps its precision from far away, unlike b*b - c
+    float h = (r - l) * (r + l);
     if (h < 0.0) return vec2(1e9, -1e9);
     h = sqrt(h);
     return vec2(-b - h, -b + h);
@@ -67,11 +112,25 @@ const COMMON = `
     tg = raySphere(o, d, R);
     tMax = 1e9;
     if (hit) {
-      vec4 e = czm_windowToEyeCoordinates(vec4(uv * czm_viewport.zw, czm_readDepth(depthTexture, uv), 1.0));
-      tMax = length(dirW * TO_SPHERE) * length(e.xyz / e.w) * 0.001; // scaled-frame km
+      #ifdef LOG_DEPTH
+        // Straight from the logarithmic depth to metres. Cesium's own helpers go through the ordinary (non-linear)
+        // depth, where everything beyond some 100 km rounds to a handful of values: stripes towards the horizon.
+        float along = exp2(depth * czm_log2FarDepthFromNearPlusOne) - 1.0 + czm_currentFrustum.x;
+        float distM = along / max(-dirEye.z, 1e-4);
+      #else
+        vec4 e = czm_windowToEyeCoordinates(vec4(uv * czm_viewport.zw, depth, 1.0));
+        float distM = length(e.xyz / e.w);
+      #endif
+      tMax = length(dirW * TO_SPHERE) * distM * 0.001; // scaled-frame km
       // Far terrain: the depth buffer's distance is coarse (visible bands), but the ground is almost the
-      // planet sphere out there, so use the analytic hit. Near geometry keeps the exact depth distance.
-      if (tg.x > 0.0) tMax = mix(tMax, tg.x, smoothstep(15.0, 50.0, tMax));
+      // planet sphere out there, so use the analytic hit. Near geometry keeps the exact depth distance, and near the
+      // ground so does anything standing well in front of the sphere (a distant mountain), or its haze would jump at
+      // the horizon. From high up the depth distance is not used at all: it can be plain wrong in whole strips.
+      if (tg.x > 0.0) {
+        float off = abs(tg.x - tMax) / max(tMax, 1e-3);
+        float low = smoothstep(15.0, 50.0, tMax) * (1.0 - smoothstep(0.03, 0.12, off));
+        tMax = mix(tMax, tg.x, mix(low, 1.0, smoothstep(30.0, 80.0, length(o) - R)));
+      }
     }
     return hit;
   }
@@ -85,26 +144,12 @@ const COMMON = `
     return BETA_R * od.x + BETA_M * 1.11 * od.y + BETA_O * od.z;
   }
 
-  // Optical depths (per species) from p to the top of the atmosphere along the Sun. x = -1 if the
-  // planet blocks the Sun.
-  vec3 sunOd(vec3 p, vec3 sun) {
-    vec2 tp = raySphere(p, sun, R);
-    if (tp.y > 0.0 && tp.x > 0.0) return vec3(-1.0);
-    float len = raySphere(p, sun, RA).y;
-    float ds = len / float(N_LIGHT);
-    vec3 od = vec3(0.0);
-    for (int i = 0; i < N_LIGHT; i++) {
-      vec3 q = p + sun * (ds * (float(i) + 0.5));
-      od += dens(length(q) - R) * ds;
-    }
-    return od;
-  }
-
 `;
 
 // Clouds, at half resolution: premultiplied colour + coverage, already faded by the haze in front of them.
 const CLOUD_FRAGMENT = `
   ${COMMON}
+  uniform float u_frame;
   ${CLOUD_GLSL}
 
   void main() {
@@ -117,7 +162,8 @@ const CLOUD_FRAGMENT = `
     float tLim = hit ? tMax : (tg.x > 0.0 ? tg.x : 1e9);
     float pixAng = 2.0 / (czm_projection[1][1] * czm_viewport.w);   // radians per (half-resolution) pixel
     // Interleaved-gradient noise: any 3x3 block of pixels covers the step evenly, so a small blur removes it.
-    float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    // It moves every frame, so blending frames (below) averages different samples.
+    float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy + 5.588238 * u_frame, vec2(0.06711056, 0.00583715))));
     float t;
     vec4 cl = cloudMarch(o, d, sun, tLim, ign, pixAng, t);
     if (cl.a < 0.001) return;
@@ -142,58 +188,85 @@ const CLOUD_FRAGMENT = `
   }
 `;
 
-const FRAGMENT = `
-  uniform sampler2D colorTexture;
+// Blends this frame's clouds with the previous frames', following the camera: each pixel looks up where its piece of
+// cloud was on screen a frame ago. This is what removes the march's grain and the shimmer when the view turns.
+const CLOUD_BLEND_FRAGMENT = `
   ${COMMON}
-  uniform float u_exposure;
-  uniform float u_stars;      // brightness of the star background
-  uniform sampler2D u_lights; // city lights, equirectangular (u: lon, v: north to south), 1 channel
-  uniform sampler2D u_cloudTex; // output of the half-resolution cloud stage
-  ${CLOUD_GLSL}
-
-  // Upscale the half-resolution clouds: a small soft blur (which also averages out the march's grain) that ignores
-  // neighbours lying at a different depth, so clouds do not bleed over mountains or the horizon.
-  vec4 cloudsAt(vec2 uv) {
-    vec2 sz = vec2(textureSize(u_cloudTex, 0));
-    vec2 pc = uv * sz - 0.5;
-    ivec2 b = ivec2(floor(pc));
-    ivec2 hi = ivec2(sz) - 1;
-    float z0 = texture(depthTexture, uv).r;
-    vec4 sum = vec4(0.0);
-    float ws = 0.0;
-    for (int y = -1; y <= 2; y++) {
-      for (int x = -1; x <= 2; x++) {
-        ivec2 q = clamp(b + ivec2(x, y), ivec2(0), hi);
-        vec2 dl = vec2(b + ivec2(x, y)) - pc;
-        float z = texture(depthTexture, (vec2(q) + 0.5) / sz).r;
-        float w = exp(-dot(dl, dl) * 0.35) * (exp(-abs(z - z0) * 150.0) + 1e-4);
-        sum += texelFetch(u_cloudTex, q, 0) * w;
-        ws += w;
-      }
-    }
-    return sum / ws;
-  }
+  uniform sampler2D u_now;
+  uniform sampler2D u_history;
+  uniform float u_historyOk;
+  uniform vec3 u_camMove;        // camera movement since the last frame, metres
+  uniform mat4 u_prevViewProj;   // last frame's projection * view rotation
 
   void main() {
-    vec2 uv = v_textureCoordinates;
-    vec4 base = texture(colorTexture, uv);
-    if (length(u_sunDir) < 0.5) { out_FragColor = base; return; }
+    ivec2 px = ivec2(gl_FragCoord.xy);
+    ivec2 hi = textureSize(u_now, 0) - 1;
+    vec4 now = texelFetch(u_now, px, 0);
+    out_FragColor = now;
+    if (u_historyOk < 0.5) return;
 
     vec3 o, d, sun;
     vec2 tg;
     float tMax;
-    bool hit = viewRay(uv, o, d, sun, tg, tMax);
-    float camR = length(u_camKm);
-    float pixAng = 2.0 / (czm_projection[1][1] * czm_viewport.w);   // radians per pixel
+    viewRay(v_textureCoordinates, o, d, sun, tg, tMax);
+    // Distance to the cloud, roughly: where the ray meets the low cloud deck. Only matters while the camera travels;
+    // turning it is exact whatever the distance.
+    vec2 tc = raySphere(o, d, R + 3.0);
+    float t = tc.x > 0.0 ? tc.x : (tc.y > 0.0 && tg.x < 0.0 ? tc.y : 1e5);
+    if (length(o) < R + 3.0 && tc.y > 0.0) t = tc.y;
+    t = min(t, tMax);
+    vec4 clip = u_prevViewProj * vec4(d / TO_SPHERE * (t * 1000.0) + u_camMove, 1.0);
+    vec2 uv = clip.xy / clip.w * 0.5 + 0.5;
+    if (clip.w <= 0.0 || any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return;
 
+    // Keep the history inside the range of what is around this pixel now, so nothing leaves a ghost trail.
+    vec4 m1 = vec4(0.0);
+    vec4 m2 = vec4(0.0);
+    for (int y = -1; y <= 1; y++) {
+      for (int x = -1; x <= 1; x++) {
+        vec4 c = texelFetch(u_now, clamp(px + ivec2(x, y), ivec2(0), hi), 0);
+        m1 += c;
+        m2 += c * c;
+      }
+    }
+    m1 /= 9.0;
+    vec4 sd = sqrt(max(m2 / 9.0 - m1 * m1, 0.0)) * 1.5 + 0.01;
+    vec4 old = clamp(texture(u_history, uv), m1 - sd, m1 + sd);
+    // Travelling fast, that rough distance puts the old cloud slightly off and it smears: lean on this frame instead.
+    float travel = length(u_camMove) / (t * 1000.0);
+    out_FragColor = mix(old, now, mix(0.1, 0.5, smoothstep(0.002, 0.02, travel)));
+  }
+`;
+
+// Both stages below need how much air lies towards the Sun.
+const SUN_DEPTH_GLSL = `
+  uniform sampler2D u_sunDepth;
+  // Optical depths (per species) from p to the top of the atmosphere along the Sun. x = -1 if the
+  // planet blocks the Sun. Depends only on height and Sun angle, so it comes from a small table (see sunDepthTable).
+  vec3 sunOd(vec3 p, vec3 sun) {
+    const float HOR = ${SUN_LUT.horizon.toFixed(6)};   // longest distance from the ground to the top of the air
+    float len = length(p);
+    float m = dot(p, sun) / len;
+    float r = clamp(len, R, RA);
+    if (m < 0.0 && r * sqrt(1.0 - m * m) < R) return vec3(-1.0);
+    float rho = sqrt((r - R) * (r + R));
+    float toTop = -r * m + sqrt(max(r * r * (m * m - 1.0) + RA * RA, 0.0));
+    float nearest = RA - r;
+    vec2 uv = vec2((toTop - nearest) / (rho + HOR - nearest), rho / HOR);
+    const vec2 N = vec2(${SUN_LUT.width}.0, ${SUN_LUT.height}.0);
+    return textureLod(u_sunDepth, (clamp(uv, 0.0, 1.0) * (N - 1.0) + 0.5) / N, 0.0).rgb;
+  }
+
+  // The part of a view ray that runs through air: from t0 to t1 (empty when t1 <= t0).
+  vec2 airSpan(vec3 o, vec3 d, vec2 tg, float tMax) {
     vec2 ta = raySphere(o, d, RA);
-    float t0 = max(ta.x, 0.0);
-    float t1 = ta.y;
-    if (t1 <= t0) { out_FragColor = vec4(base.rgb * (hit ? 1.0 : u_stars), base.a); return; }
+    float t1 = min(ta.y, tMax);
     if (tg.x > 0.0) t1 = min(t1, tg.x);   // the ground stops the ray (when no depth hit)
-    t1 = min(t1, tMax);
-    if (t1 <= t0) { out_FragColor = base; return; }
+    return vec2(max(ta.x, 0.0), t1);
+  }
 
+  // Sunlight scattered towards the eye between t0 and t1. jitter: 0..1, where in each step to sample.
+  vec3 airGlow(vec3 o, vec3 d, vec3 sun, float t0, float t1, float jitter) {
     float seg = t1 - t0;
     float mu = dot(d, sun);
     float phR = 3.0 / (16.0 * PI) * (1.0 + mu * mu);
@@ -204,16 +277,13 @@ const FRAGMENT = `
     vec3 sumR = vec3(0.0);
     vec3 sumM = vec3(0.0);
     vec3 sumAmb = vec3(0.0); // twilight ambient: light scattered more than once, approximated
-    // Interleaved-gradient noise: jitters sample positions per pixel so unavoidable undersampling
-    // shows as fine noise instead of bands.
-    float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
     for (int i = 0; i < N_VIEW; i++) {
       // Cosine spacing: dense at both ends (near the camera and at the ground), coarse in between.
       float ua = float(i) / float(N_VIEW);
       float ub = float(i + 1) / float(N_VIEW);
       float fa = 0.5 - 0.5 * cos(PI * ua);
       float fb = 0.5 - 0.5 * cos(PI * ub);
-      float um = (float(i) + ign) / float(N_VIEW);
+      float um = (float(i) + jitter) / float(N_VIEW);
       float fm = 0.5 - 0.5 * cos(PI * um);
       float ds = (fb - fa) * seg;
       float tm = t0 + fm * seg;
@@ -232,7 +302,112 @@ const FRAGMENT = `
     }
     vec3 inS = SUN_I * (sumR * BETA_R * phR + sumM * BETA_M * phM);
     inS += SUN_I * 0.30 * sumAmb * BETA_R * vec3(0.55, 0.80, 1.0) / (4.0 * PI);
-    vec3 T = exp(-extinction(odV));
+    return inS;
+  }
+`;
+
+// Light scattered towards the eye by the air, at half resolution: it is smooth, and by far the longest loop.
+const AIR_FRAGMENT = `
+  ${COMMON}
+  ${SUN_DEPTH_GLSL}
+
+  void main() {
+    out_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
+    if (length(u_sunDir) < 0.5) return;
+    vec3 o, d, sun;
+    vec2 tg;
+    float tMax;
+    viewRay(v_textureCoordinates, o, d, sun, tg, tMax);
+    vec2 span = airSpan(o, d, tg, tMax);
+    float t0 = span.x;
+    float t1 = span.y;
+    if (t1 <= t0) return;
+
+    // The jitter hides undersampling; the upscale averages it away.
+    float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    out_FragColor = vec4(airGlow(o, d, sun, t0, t1, ign), 1.0);
+  }
+`;
+
+const FRAGMENT = `
+  uniform sampler2D colorTexture;
+  ${COMMON}
+  uniform float u_exposure;
+  ${SUN_DEPTH_GLSL}
+  uniform sampler2D u_airTex;   // half-resolution light scattered by the air
+  uniform float u_stars;      // brightness of the star background
+  uniform sampler2D u_lights; // city lights, equirectangular (u: lon, v: north to south), 1 channel
+  uniform sampler2D u_cloudTex; // half-resolution clouds, blended over frames
+  ${CLOUD_GLSL}
+
+  // Optical depths along the view ray. Smooth, so a few steps do (dense at both ends, like the glow's).
+  vec3 viewOd(vec3 o, vec3 d, float t0, float seg) {
+    vec3 od = vec3(0.0);
+    for (int i = 0; i < 12; i++) {
+      float fa = 0.5 - 0.5 * cos(PI * float(i) / 12.0);
+      float fb = 0.5 - 0.5 * cos(PI * float(i + 1) / 12.0);
+      od += dens(length(o + d * (t0 + 0.5 * (fa + fb) * seg)) - R) * (fb - fa) * seg;
+    }
+    return od;
+  }
+
+  // Upscale the half-resolution clouds and air glow: a small soft blur (which also averages out grain) that ignores
+  // neighbours lying at a different depth, so nothing bleeds over mountains or the horizon.
+  void upscale(vec2 uv, out vec4 clouds, out vec3 air) {
+    vec2 sz = vec2(textureSize(u_airTex, 0));
+    vec2 pc = uv * sz - 0.5;
+    ivec2 b = ivec2(floor(pc));
+    ivec2 hi = ivec2(sz) - 1;
+    float z0 = texture(depthTexture, uv).r;
+    clouds = vec4(0.0);
+    air = vec3(0.0);
+    float wc = 0.0;
+    float wa = 0.0;
+    for (int y = -1; y <= 2; y++) {
+      for (int x = -1; x <= 2; x++) {
+        ivec2 q = clamp(b + ivec2(x, y), ivec2(0), hi);
+        vec2 dl = vec2(b + ivec2(x, y)) - pc;
+        float z = texture(depthTexture, (vec2(q) + 0.5) / sz).r;
+        float same = exp(-abs(z - z0) * 150.0) + 1e-4;
+        float w = exp(-dot(dl, dl) * 0.6) * same;
+        clouds += texelFetch(u_cloudTex, q, 0) * w;
+        wc += w;
+        w = exp(-dot(dl, dl) * 0.8) * same;
+        air += texelFetch(u_airTex, q, 0).rgb * w;
+        wa += w;
+      }
+    }
+    clouds /= wc;
+    air /= wa;
+  }
+
+  void main() {
+    vec2 uv = v_textureCoordinates;
+    vec4 base = texture(colorTexture, uv);
+    if (length(u_sunDir) < 0.5) { out_FragColor = base; return; }
+
+    vec3 o, d, sun;
+    vec2 tg;
+    float tMax;
+    bool hit = viewRay(uv, o, d, sun, tg, tMax);
+    float camR = length(u_camKm);
+    float pixAng = 2.0 / (czm_projection[1][1] * czm_viewport.w);   // radians per pixel
+
+    vec2 span = airSpan(o, d, tg, tMax);
+    float t0 = span.x;
+    float t1 = span.y;
+    if (t1 <= t0) { out_FragColor = vec4(base.rgb * (hit ? 1.0 : u_stars), base.a); return; }
+
+    float mu = dot(d, sun);
+    vec4 cl;
+    vec3 inS;
+    upscale(uv, cl, inS);
+    // Seen from space the glowing rim is only a few pixels thick: too fine for the half-resolution copy. It covers
+    // few pixels, so march it here in full.
+    float rim = length(o - d * dot(o, d)) - R;
+    float pixKm = pixAng * camR;
+    if (camR > R + 80.0 && rim > -max(25.0, 6.0 * pixKm) && rim < TOP) inS = airGlow(o, d, sun, t0, t1, 0.5);
+    vec3 T = exp(-extinction(viewOd(o, d, t0, t1 - t0)));
 
     vec3 col = base.rgb;
     if (hit) {
@@ -277,7 +452,14 @@ const FRAGMENT = `
         vec3 lightCol = mix(vec3(1.0, 0.60, 0.26), vec3(1.0, 0.88, 0.66), smoothstep(0.2, 0.9, L));
         col += lightCol * pow(L, 0.75) * night * far * 2.2;
       }
-      if (u_cloudAmt > 0.001) col *= mix(1.0, cloudShadow(hp, sun, t1 * pixAng), u_cloudAmt);
+      float sunlit = u_cloudAmt > 0.001 ? mix(1.0, cloudShadow(hp, sun, t1 * pixAng), u_cloudAmt) : 1.0;
+      col *= sunlit;
+      // Full sunshine near the ground: what the Sun already lights gets brighter and slightly warmer, shade stays as
+      // it is. The last line levels off highlights below white.
+      float sunny = smoothstep(0.0, 0.35, dot(normalize(hp), sun)) * smoothstep(0.5, 1.0, sunlit)
+                  * (1.0 - smoothstep(200.0, 2500.0, camR - R));
+      col *= 1.0 + sunny * smoothstep(0.08, 0.5, dot(col, vec3(0.299, 0.587, 0.114))) * vec3(0.50, 0.44, 0.34);
+      col = mix(col, col / pow(1.0 + pow(col, vec3(5.0)), vec3(0.2)), sunny);
       col *= T;
     }
     // Eye adaptation: dim light near sunset needs more gain than a high Sun. Based on the Sun's
@@ -288,7 +470,6 @@ const FRAGMENT = `
     // Stars drown in a bright sky.
     if (!hit) col *= u_stars * exp(-12.0 * dot(add, vec3(0.333)));
     if (u_cloudAmt > 0.001) {
-      vec4 cl = cloudsAt(uv);
       col = col * (1.0 - cl.a) + cl.rgb;
       // The sky's in-scatter that lies behind the cloud is hidden by it (about half the air from inside it,
       // little of it from above).
@@ -324,6 +505,81 @@ const FRAGMENT = `
 `;
 
 /**
+ * Keeps last frame's blended clouds (and the camera that saw them) for the next frame. Cesium's post-process stages
+ * cannot read their own previous output, so it is copied into a texture of our own after every frame.
+ */
+function createCloudHistory(scene, pixelDatatype) {
+  const context = scene.context;
+  const gl = context._gl;
+  const prevCam = new Cesium.Cartesian3();
+  const move = new Cesium.Cartesian3();
+  let readFb = null;
+  let drawFb = null;
+  let remove = null;
+
+  const self = {
+    frame: 0,
+    texture: null,
+    viewProj: Cesium.Matrix4.clone(Cesium.Matrix4.IDENTITY),
+    camMove: () => Cesium.Cartesian3.subtract(scene.camera.positionWC, prevCam, move),
+    follow(stage) {
+      remove = scene.postRender.addEventListener(() => {
+        self.frame++;
+        const src = stage.enabled && stage.ready ? stage.outputTexture : null;
+        if (!src || !gl.blitFramebuffer) return drop();
+        if (!self.texture || self.texture.width !== src.width || self.texture.height !== src.height) {
+          drop();
+          self.texture = new Cesium.Texture({
+            context,
+            width: src.width,
+            height: src.height,
+            pixelFormat: Cesium.PixelFormat.RGBA,
+            pixelDatatype,
+            sampler: new Cesium.Sampler({
+              wrapS: Cesium.TextureWrap.CLAMP_TO_EDGE,
+              wrapT: Cesium.TextureWrap.CLAMP_TO_EDGE,
+              minificationFilter: Cesium.TextureMinificationFilter.LINEAR,
+              magnificationFilter: Cesium.TextureMagnificationFilter.LINEAR
+            })
+          });
+        }
+        readFb ??= gl.createFramebuffer();
+        drawFb ??= gl.createFramebuffer();
+        const scissor = gl.isEnabled(gl.SCISSOR_TEST);
+        if (scissor) gl.disable(gl.SCISSOR_TEST);
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, readFb);
+        gl.framebufferTexture2D(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, src._texture, 0);
+        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, drawFb);
+        gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, self.texture._texture, 0);
+        gl.blitFramebuffer(0, 0, src.width, src.height, 0, 0, src.width, src.height, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        context._currentFramebuffer = undefined;
+        if (scissor) gl.enable(gl.SCISSOR_TEST);
+
+        Cesium.Cartesian3.clone(scene.camera.positionWC, prevCam);
+        const rot = Cesium.Matrix4.getMatrix3(scene.camera.viewMatrix, new Cesium.Matrix3());
+        Cesium.Matrix4.multiply(
+          scene.camera.frustum.projectionMatrix,
+          Cesium.Matrix4.fromRotationTranslation(rot, Cesium.Cartesian3.ZERO, new Cesium.Matrix4()),
+          self.viewProj
+        );
+      });
+    },
+    destroy() {
+      remove?.();
+      drop();
+      if (readFb) gl.deleteFramebuffer(readFb);
+      if (drawFb) gl.deleteFramebuffer(drawFb);
+    }
+  };
+  function drop() {
+    self.texture?.destroy();
+    self.texture = null;
+  }
+  return self;
+}
+
+/**
  * @param {Cesium.Viewer} viewer
  * @param {{exposure?: number}} [opts]
  */
@@ -334,6 +590,22 @@ export function addScatteringAtmosphere(viewer, opts = {}) {
   let exposure = Number.isFinite(opts.exposure) ? opts.exposure : 1.0;
   let enabled = true;
   let stars = 1.0;
+
+  const sunDepth = new Cesium.Texture({
+    context: scene.context,
+    width: SUN_LUT.width,
+    height: SUN_LUT.height,
+    pixelFormat: Cesium.PixelFormat.RGBA,
+    pixelDatatype: Cesium.PixelDatatype.HALF_FLOAT,
+    source: { width: SUN_LUT.width, height: SUN_LUT.height, arrayBufferView: sunDepthTable() },
+    flipY: false,
+    sampler: new Cesium.Sampler({
+      wrapS: Cesium.TextureWrap.CLAMP_TO_EDGE,
+      wrapT: Cesium.TextureWrap.CLAMP_TO_EDGE,
+      minificationFilter: Cesium.TextureMinificationFilter.LINEAR,
+      magnificationFilter: Cesium.TextureMagnificationFilter.LINEAR
+    })
+  });
 
   // City-lights map: decoded once into a 1-channel texture with mipmaps (8 MB), shared by every frame.
   let lightsTexture = null;
@@ -544,15 +816,40 @@ export function addScatteringAtmosphere(viewer, opts = {}) {
     }
   };
   const context = scene.context;
-  const cloudStage = new Cesium.PostProcessStage({
-    name: 'scattering-clouds',
-    uniforms: shared,
-    fragmentShader: CLOUD_FRAGMENT,
+  const cloudFormat = {
     textureScale: 0.5,
     pixelDatatype:
       context.halfFloatingPointTexture && context.colorBufferHalfFloat
         ? Cesium.PixelDatatype.HALF_FLOAT
         : Cesium.PixelDatatype.UNSIGNED_BYTE
+  };
+  const history = createCloudHistory(scene, cloudFormat.pixelDatatype);
+  const cloudStage = new Cesium.PostProcessStage({
+    name: 'scattering-clouds',
+    uniforms: { ...shared, u_frame: () => history.frame % 64 },
+    fragmentShader: CLOUD_FRAGMENT,
+    ...cloudFormat
+  });
+  const blendStage = new Cesium.PostProcessStage({
+    name: 'scattering-clouds-blend',
+    uniforms: {
+      u_sunDir: shared.u_sunDir,
+      u_camKm: shared.u_camKm,
+      u_now: cloudStage.name,
+      u_history: () => history.texture || blankRGBA(),
+      u_historyOk: () => (history.texture ? 1 : 0),
+      u_camMove: () => history.camMove(),
+      u_prevViewProj: () => history.viewProj
+    },
+    fragmentShader: CLOUD_BLEND_FRAGMENT,
+    ...cloudFormat
+  });
+  history.follow(blendStage);
+  const glowStage = new Cesium.PostProcessStage({
+    name: 'scattering-air',
+    uniforms: { u_sunDir: shared.u_sunDir, u_camKm: shared.u_camKm, u_sunDepth: () => sunDepth },
+    fragmentShader: AIR_FRAGMENT,
+    ...cloudFormat
   });
   const airStage = new Cesium.PostProcessStage({
     name: 'scattering-atmosphere',
@@ -560,15 +857,17 @@ export function addScatteringAtmosphere(viewer, opts = {}) {
       ...shared,
       u_exposure: () => exposure,
       u_stars: () => stars,
+      u_sunDepth: () => sunDepth,
       u_lights: () => lightsTexture || blackTexture(),
-      u_cloudTex: cloudStage.name
+      u_cloudTex: blendStage.name,
+      u_airTex: glowStage.name
     },
     fragmentShader: FRAGMENT
   });
-  // Both read the scene itself; the atmosphere also reads the clouds by name.
+  // All read the scene itself, and each other's output by name.
   const stage = new Cesium.PostProcessStageComposite({
     name: 'scattering',
-    stages: [cloudStage, airStage],
+    stages: [cloudStage, blendStage, glowStage, airStage],
     inputPreviousStageTexture: false
   });
 
@@ -606,9 +905,11 @@ export function addScatteringAtmosphere(viewer, opts = {}) {
     cloudsEnabled: () => cloudsOn,
     destroy() {
       noiseWorker.terminate();
+      history.destroy();
       try {
         scene.postProcessStages.remove(stage);
       } catch (e) {}
+      sunDepth.destroy();
       lightsTexture?.destroy();
       cloudNoiseTex?.destroy();
       volTex?.destroy();

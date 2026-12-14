@@ -17,21 +17,14 @@ export function applyLighting(ctx) {
   if (ctx.renderer === 'cesium' && viewer) {
     try {
       // Use Cesium's physically-based sun lighting on the WGS84 ellipsoid.
-      viewer.scene.globe.enableLighting = true;
+      viewer.scene.globe.enableLighting = state.currentView !== 'dark'; // the dark map is readable everywhere
 
+      // The Sun where it really is now, or twelve hours away to swap day and night.
       const now = Cesium.JulianDate.now();
-      if (state.realtimeLightingEnabled) {
-        viewer.clock.currentTime = now;
-        viewer.clock.multiplier = 1;
-        viewer.clock.shouldAnimate = true;
-      } else {
-        // Freeze time, but allow a manual "day" vs "night" toggle by shifting 12h.
-        viewer.clock.currentTime =
-          state.lighting === 'night'
-            ? Cesium.JulianDate.addHours(now, 12, new Cesium.JulianDate())
-            : now;
-        viewer.clock.shouldAnimate = false;
-      }
+      viewer.clock.currentTime =
+        state.lighting === 'night' ? Cesium.JulianDate.addHours(now, 12, new Cesium.JulianDate()) : now;
+      viewer.clock.multiplier = 1;
+      viewer.clock.shouldAnimate = Boolean(state.realtimeLightingEnabled); // off: the Sun stands still
     } catch {}
     return;
   }

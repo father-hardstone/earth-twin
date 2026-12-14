@@ -15,6 +15,7 @@ export type AppContext = {
   landOnSurface?: (() => Promise<string>) | null;
   flyToSunEvent?: (() => Promise<string>) | null;
   toggleMoonMarker?: (() => boolean) | null;
+  steering?: any;
   locationMarkers: any[];
 };
 

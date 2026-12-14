@@ -1,4 +1,4 @@
-const DEFAULT_FOV = 70;
+const DEFAULT_FOV = 60;
 const MIN_FOV = 30;
 const MAX_FOV = 120;
 
@@ -9,7 +9,7 @@ function easeOutQuad(t) {
 }
 
 export function animateFovTo(ctx, targetFov = DEFAULT_FOV, durationSec = 1.0) {
-  const { viewer, state, elements } = ctx;
+  const { viewer, state } = ctx;
   if (!viewer) return;
 
   const target = Math.min(MAX_FOV, Math.max(MIN_FOV, Number(targetFov)));
@@ -31,8 +31,6 @@ export function animateFovTo(ctx, targetFov = DEFAULT_FOV, durationSec = 1.0) {
 
     state.fov = fov;
     viewer.camera.frustum.fov = (fov * Math.PI) / 180;
-    elements.fovRange.value = Math.round(fov);
-    elements.fovValue.textContent = `${Math.round(fov)}°`;
 
     if (rawT < 1) {
       pendingFovRaf = window.requestAnimationFrame(step);
@@ -40,8 +38,6 @@ export function animateFovTo(ctx, targetFov = DEFAULT_FOV, durationSec = 1.0) {
       pendingFovRaf = 0;
       state.fov = target;
       viewer.camera.frustum.fov = (target * Math.PI) / 180;
-      elements.fovRange.value = target;
-      elements.fovValue.textContent = `${target}°`;
     }
   };
 

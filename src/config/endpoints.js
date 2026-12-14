@@ -34,6 +34,9 @@ export const OPENSTREETMAP_TILES = [
   'https://a.tile.openstreetmap.org/{z}/{x}/{y}.png'
 ];
 
+export const ESRI_DARK_TILES =
+  'https://services.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}';
+
 export const CARTO_LABELS_LIGHT = 'https://{s}.basemaps.cartocdn.com/light_only_labels/{z}/{x}/{y}.png';
 export const CARTO_LABELS_DARK = 'https://{s}.basemaps.cartocdn.com/dark_only_labels/{z}/{x}/{y}.png';
 

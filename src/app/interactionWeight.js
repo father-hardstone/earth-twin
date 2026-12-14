@@ -1,9 +1,3 @@
-import * as Cesium from 'cesium';
-
-function clamp(n, a, b) {
-  return Math.max(a, Math.min(b, n));
-}
-
 export function applyInteractionWeight(ctx) {
   const { map } = ctx;
   if (!map) return;
@@ -20,9 +14,6 @@ export function applyInteractionWeight(ctx) {
     map.dragPan?.enable?.();
   } catch (e) {}
 
-  const isOrientationLocked = () =>
-    ctx.state?.projection === 'flat' || ctx.state?.currentView === 'dark';
-
   // --- Cesium: let the native controller handle LMB globe spinning ---
   // Cesium's built-in rotate handler properly orbits the camera in 3D without
   // clipping at the poles, so we enable it and only disable look/tilt/translate.
@@ -33,8 +24,7 @@ export function applyInteractionWeight(ctx) {
       // camera properly in 3D without the pole-clipping our old jumpTo handler had.
       ssc.enableRotate = false;
       ssc.enableLook = false;
-      // Allow native tilt (RMB) but tune it for the "heavy" feel.
-      ssc.enableTilt = true;
+      ssc.enableTilt = false; // right-drag is handled in cesiumInteraction.js
       ssc.enableTranslate = false;
       ssc.enableZoom = false;
       ssc.zoomEventTypes = [];
@@ -60,28 +50,6 @@ export function applyInteractionWeight(ctx) {
     // Defaults: wheel ~ 1/450, trackpad ~ 1/100
     map.scrollZoom?.setWheelZoomRate?.(1 / 700);
     map.scrollZoom?.setZoomRate?.(1 / 160);
-  } catch (e) {}
-
-  // --- Pitch (Natively handled by Cesium via RIGHT_DRAG) ---
-  ctx.cameraController = {
-    setPitch: (pitch) => {
-      if (isOrientationLocked()) return;
-      const weighted = clamp(Number(pitch), 0, 89.99) * 0.7;
-      const targetPitchRad = Cesium.Math.toRadians(weighted - 90);
-      ctx.viewer.camera.setView({
-        orientation: {
-          heading: ctx.viewer.camera.heading,
-          pitch: targetPitchRad,
-          roll: 0
-        }
-      });
-    }
-  };
-
-  // Initialize pitch from UI slider.
-  try {
-    const p = Number(ctx.elements?.pitchRange?.value);
-    if (Number.isFinite(p)) ctx.cameraController.setPitch(p);
   } catch (e) {}
 
   // RMB pointer handlers for pitch.

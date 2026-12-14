@@ -220,6 +220,7 @@ function compute(scene, state) {
 
 const FRAGMENT = `
   uniform sampler2D colorTexture;
+  uniform sampler2D depthTexture;
   uniform vec2 u_sunUv;
   uniform vec2 u_up;
   uniform vec4 u_params; // x: apparent elevation (uv), y: squash, z: visibility, w: uv/rad
@@ -236,9 +237,40 @@ const FRAGMENT = `
   uniform float u_heading;
   in vec2 v_textureCoordinates;
 
+  // Star spike pow(|cos(k a + ph)|, n), averaged over one pixel that spans 'px' radians around the Sun. Close to the
+  // Sun a spike is far thinner than a pixel; drawn unaveraged it breaks up into dots at lower resolutions.
+  float spike(float a, float k, float ph, float n, float px) {
+    float w = 1.0 + n * k * k * px * px;
+    return pow(abs(cos(k * a + ph)), n / w) / sqrt(w);
+  }
+
+  // Smooth outlines against the sky (planet edge, mountain ridges): a pixel is either ground or sky, which makes
+  // stair-steps, so blend the pixels right at the border. Everything else is left untouched and sharp.
+  vec4 smoothOutline(ivec2 p) {
+    vec4 c = texelFetch(colorTexture, p, 0);
+    ivec2 hi = textureSize(colorTexture, 0) - 1;
+    bool sky = texelFetch(depthTexture, p, 0).r > 0.99999;
+    bool edge = false;
+    for (int i = 0; i < 4; i++) {
+      ivec2 o = ivec2(i < 2 ? i * 2 - 1 : 0, i < 2 ? 0 : i * 2 - 5);
+      edge = edge || ((texelFetch(depthTexture, clamp(p + o, ivec2(0), hi), 0).r > 0.99999) != sky);
+    }
+    if (!edge) return c;
+    vec4 sum = vec4(0.0);
+    float ws = 0.0;
+    for (int y = -2; y <= 2; y++) {
+      for (int x = -2; x <= 2; x++) {
+        float w = exp(-float(x * x + y * y) * 0.55);
+        sum += texelFetch(colorTexture, clamp(p + ivec2(x, y), ivec2(0), hi), 0) * w;
+        ws += w;
+      }
+    }
+    return sum / ws;
+  }
+
   void main() {
     vec2 uv = v_textureCoordinates;
-    vec4 base = texture(colorTexture, uv);
+    vec4 base = smoothOutline(ivec2(gl_FragCoord.xy));
     float vis = u_params.z;
     if (u_sunUv.x < -0.5 || vis < 1e-4) {
       out_FragColor = base;
@@ -362,9 +394,10 @@ const FRAGMENT = `
       float microSpin = (u_sunUv.x * 12.0 + u_sunUv.y * 8.0) * 0.08;
       float th = atan(d.y, d.x) + headingSpin + microSpin;
       float distEff = dist * 22.0;
-      float rMain = pow(abs(cos(6.0 * th)), 80.0);
-      float rFine = pow(abs(cos(24.0 * th)), 120.0) * 0.35;
-      float rAlt = pow(abs(cos(3.0 * th + 0.7)), 40.0) * 0.25;
+      float px = 0.6 / (float(textureSize(colorTexture, 0).y) * max(dist, 1e-4));
+      float rMain = spike(th, 6.0, 0.0, 80.0, px);
+      float rFine = spike(th, 24.0, 0.0, 120.0, px) * 0.35;
+      float rAlt = spike(th, 3.0, 0.7, 40.0, px) * 0.25;
       float rays = rMain + rFine + rAlt;
       vec3 rayColor = mix(vec3(1.0, 0.95, 0.8), vec3(0.8, 0.9, 1.0), sin(th * 3.0) * 0.5 + 0.5);
       rayColor = mix(rayColor, col, red * 0.6);
@@ -399,7 +432,9 @@ const FRAGMENT = `
 
     // Deliberately over-exposed: add and clip. The core saturates into a wide flat-white blob, so
     // no disc edge is visible, just light. That blown-out plateau is what reads as 'the sun'.
-    vec3 rgb = clamp(rgbIn + add, 0.0, 1.0);
+    // A little noise under one colour step keeps the wide soft glows from showing bands.
+    float grain = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5;
+    vec3 rgb = clamp(rgbIn + add + grain / 255.0, 0.0, 1.0);
     out_FragColor = vec4(rgb, base.a);
   }
 `;

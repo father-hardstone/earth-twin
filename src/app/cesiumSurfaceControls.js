@@ -59,7 +59,7 @@ const isTypingTarget = (el) => {
 
 /**
  * @param {Cesium.Viewer} viewer
- * @param {{ onModeChange?: (surface: boolean) => void }} [opts]
+ * @param {{ steering?: object, onModeChange?: (surface: boolean) => void }} [opts]
  */
 export function createSurfaceControls(viewer, opts = {}) {
   const scene = viewer.scene;
@@ -187,8 +187,10 @@ export function createSurfaceControls(viewer, opts = {}) {
     let heading = camera.heading;
     let pitch = camera.pitch;
     if (steerEnabled && mouseOver && (wantF || wantR || wantU)) {
-      heading += steerAxis(mouseX) * STEER_MAX_RATE * dt;
-      pitch = Cesium.Math.clamp(pitch - steerAxis(mouseY) * STEER_MAX_RATE * dt, -STEER_PITCH_LIMIT, STEER_PITCH_LIMIT);
+      if (opts.steering?.mode !== 'north') heading += steerAxis(mouseX) * STEER_MAX_RATE * dt;
+      if (!opts.steering?.holdTilt) {
+        pitch = Cesium.Math.clamp(pitch - steerAxis(mouseY) * STEER_MAX_RATE * dt, -STEER_PITCH_LIMIT, STEER_PITCH_LIMIT);
+      }
     }
     Cesium.Cartographic.clone(camera.positionCartographic, carto);
 

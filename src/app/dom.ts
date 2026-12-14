@@ -10,15 +10,17 @@ function req<T extends Element>(selector: string): T {
 
 export type DomRefs = {
   status: HTMLElement;
-  zoomValue: HTMLElement;
-  pitchValue: HTMLElement;
-  fovValue: HTMLElement;
+  zoomValue: HTMLInputElement;
+  pitchValue: HTMLInputElement;
+  fovValue: HTMLInputElement;
   coordsDms: HTMLElement;
+  heightValue: HTMLElement;
   
   inputLat: HTMLInputElement;
   inputLng: HTMLInputElement;
   inputPlace: HTMLInputElement;
   btnPinLocation: HTMLButtonElement;
+  btnGoCoords: HTMLButtonElement;
   
   btnResetZoom: HTMLButtonElement;
   btnResetPitch: HTMLButtonElement;
@@ -39,7 +41,6 @@ export type DomRefs = {
   labelsToggle: SlSwitch;
   spinToggle: SlSwitch;
   viewDark: SlSwitch;
-  projToggle: SlSwitch;
   lightToggle: SlSwitch;
   lightRealtime: SlSwitch;
   terrainToggle: SlSwitch;
@@ -55,7 +56,6 @@ export type DomRefs = {
   goToMapNavBtn: HTMLButtonElement;
   backToLandingBtn: HTMLElement;
   btnCapture: HTMLButtonElement;
-  btnLockAxis: HTMLButtonElement;
   btnMoon: HTMLButtonElement;
   btnEarthMoon: HTMLButtonElement;
   btnLand: HTMLButtonElement;
@@ -67,10 +67,8 @@ export type DomRefs = {
   btnFullscreen: HTMLButtonElement;
   compass3d: HTMLElement;
   compass3dModel: HTMLElement;
-  dayNightContainer: HTMLElement;
 
   locations: HTMLElement;
-  apiTickerContent: HTMLElement;
   fpsMonitor: HTMLElement;
 };
 
@@ -81,11 +79,13 @@ export function getDomRefs(): DomRefs {
     pitchValue: req('#pitch-value'),
     fovValue: req('#fov-value'),
     coordsDms: req('#coords-dms'),
+    heightValue: req('#height-value'),
 
     inputLat: req('#input-lat'),
     inputLng: req('#input-lng'),
     inputPlace: req('#input-place'),
     btnPinLocation: req('#btn-pin-location'),
+    btnGoCoords: req('#btn-go-coords'),
 
     btnResetZoom: req('#btn-reset-zoom'),
     btnResetPitch: req('#btn-reset-pitch'),
@@ -106,7 +106,6 @@ export function getDomRefs(): DomRefs {
     labelsToggle: req('#labels-toggle'),
     spinToggle: req('#spin-toggle'),
     viewDark: req('#view-dark'),
-    projToggle: req('#proj-toggle'),
     lightToggle: req('#light-toggle'),
     lightRealtime: req('#light-realtime'),
     terrainToggle: req('#terrain-toggle'),
@@ -122,7 +121,6 @@ export function getDomRefs(): DomRefs {
     goToMapNavBtn: req('#go-to-map-nav'),
     backToLandingBtn: req('#back-to-landing'),
     btnCapture: req('#btn-capture'),
-    btnLockAxis: req('#btn-lock-axis'),
     btnMoon: req('#btn-moon'),
     btnEarthMoon: req('#btn-earth-moon'),
     btnLand: req('#btn-land'),
@@ -134,10 +132,8 @@ export function getDomRefs(): DomRefs {
     btnFullscreen: req('#btn-fullscreen'),
     compass3d: req('#compass-3d'),
     compass3dModel: req('#compass-3d-model'),
-    dayNightContainer: req('#day-night-container'),
 
     locations: req('#locations'),
-    apiTickerContent: req('#api-ticker-content'),
     fpsMonitor: req('#fps-monitor')
   };
 }

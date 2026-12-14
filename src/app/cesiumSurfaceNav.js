@@ -17,7 +17,7 @@ const SUN_EVENT_PITCH_DEG = 2;
 
 const ellipsoid = Cesium.Ellipsoid.WGS84;
 
-async function groundHeight(viewer, cartographic) {
+export async function groundHeight(viewer, cartographic) {
   const scene = viewer.scene;
   try {
     const h = scene.globe.getHeight(cartographic);

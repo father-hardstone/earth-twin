@@ -1,8 +1,7 @@
 import { createAppContext } from './context';
 import { FEATURED_LOCATIONS } from './constants.js';
-import { updateHud } from './hud.js';
 import { scheduleSpin } from './spin.js';
-import { addLocationMarker, renderLocationButtons } from './locations.js';
+import { addLocationMarker } from './locations.js';
 import { applyCommonScene, enforceOrientationConstraints, setOverlayVisibility } from './scene.js';
 import { bindUi } from './uiBindings.js';
 import { registerMapEvents } from './mapEvents.js';
@@ -11,13 +10,12 @@ import { initAuroraEffect } from './aurora.js';
 import { applyInteractionWeight } from './interactionWeight.js';
 import { initCesiumGlobe } from './cesiumGlobe.js';
 import { registerTileCache } from './tileCache.js';
-import { renderApiInfo } from './apiInfo.js';
 
 const DEFAULT_LANDING_VIEW = {
   zoom: 2.0,
   lat: 48.8584,
   lng: 2.2945,
-  bearing: -20,
+  bearing: 0,
   pitch: 0
 };
 
@@ -35,7 +33,8 @@ function ensureValidMapHash() {
     window.history.replaceState({}, '', `${window.location.pathname}${window.location.search}${safeHash}`);
   };
 
-  if (!hash) {
+  const OLD_DEFAULT = '2/48.8584/2.2945/-20/0';
+  if (!hash || hash === OLD_DEFAULT) {
     applyDefault();
     return;
   }
@@ -105,16 +104,13 @@ export async function boot() {
   const { state, elements } = ctx;
 
   initAuroraEffect();
-  renderLocationButtons(ctx);
-  renderApiInfo(ctx);
   elements.status.textContent = 'Loading 3D renderer...';
 
   const loaderEl = document.querySelector('#initial-loader');
   const hideLoader = (message) => {
     if (loaderEl && !loaderEl.classList.contains('is-hidden')) {
       loaderEl.classList.add('is-hidden');
-      if (message) elements.status.textContent = message;
-      window.setTimeout(() => elements.status.classList.add('is-hidden'), 1800);
+      elements.status.textContent = message || 'Ready';
     }
   };
 
@@ -141,15 +137,9 @@ export async function boot() {
 
   try {
     state.projection = 'globe';
-    if (elements.projToggle) elements.projToggle.checked = true;
     if (elements.atmosToggle) {
       state.atmosphereEnabled = elements.atmosToggle.checked || elements.atmosToggle.hasAttribute('checked');
     }
-  } catch (e) {}
-
-  try {
-    if (elements.pitchRange) elements.pitchRange.value = 0;
-    if (elements.pitchValue) elements.pitchValue.textContent = '0 deg';
   } catch (e) {}
 
   const initialView = readViewFromHash();
@@ -157,14 +147,6 @@ export async function boot() {
   registerTileCache().then((cache) => { ctx.tileCache = cache; }).catch(() => {});
   await initCesiumGlobe(ctx, mapEl, initialView);
   const { map } = ctx;
-
-  // Cesium replaces MapLibre projection switching; keep UI in a consistent state.
-  try {
-    if (elements.projToggle) {
-      elements.projToggle.checked = true;
-      elements.projToggle.disabled = true;
-    }
-  } catch {}
 
   if (ctx.syncUiToState) ctx.syncUiToState();
 
@@ -191,6 +173,5 @@ export async function boot() {
     setOverlayVisibility(ctx, state.labelsVisible);
   } catch (e) {}
 
-  updateHud(ctx);
   scheduleSpin(ctx);
 }

@@ -4,69 +4,106 @@ import {
   rad,
   zoomToHeight,
   heightToZoom,
-  cameraCenterLngLat,
   MIN_VIEW_RANGE_M,
   MAX_VIEW_RANGE_M
 } from './cesiumUtils.js';
 
 export { MIN_VIEW_RANGE_M, MAX_VIEW_RANGE_M } from './cesiumUtils.js';
-const PITCH_SLIDER_WEIGHT = 0.7;
 const WHEEL_ZOOM_BASE = 1.11;
 
 export function clampViewRange(rangeMeters) {
   return clamp(Number(rangeMeters), MIN_VIEW_RANGE_M, MAX_VIEW_RANGE_M);
 }
 
+const PICK_TERRAIN_BELOW_M = 150_000; // closer than this, mountains make a real difference to the distance
+
+let picked = null;
+const pickedView = new Cesium.Matrix4();
+let pickedFrame = -1;
+
+/** Ground point at the middle of the screen: {lng, lat, point}, or null when looking at the sky. */
 function pickViewCenter(scene) {
-  const center = cameraCenterLngLat(scene);
-  if (center) return center;
-
+  const cam = scene.camera;
+  const frame = scene.frameState?.frameNumber;
+  if (frame === pickedFrame && Cesium.Matrix4.equals(cam.viewMatrix, pickedView)) return picked;
+  pickedFrame = frame;
+  Cesium.Matrix4.clone(cam.viewMatrix, pickedView);
+  picked = null;
   try {
-    const cam = scene.camera;
-    const pos = cam?.position;
-    if (
-      !pos ||
-      !Number.isFinite(pos.x) ||
-      !Number.isFinite(pos.y) ||
-      !Number.isFinite(pos.z)
-    ) {
-      return null;
+    if (!Number.isFinite(cam.position?.x)) return null;
+    const screen = new Cesium.Cartesian2(scene.canvas.clientWidth / 2, scene.canvas.clientHeight / 2);
+    let point;
+    if ((cam.positionCartographic?.height ?? Infinity) < PICK_TERRAIN_BELOW_M) {
+      const ray = cam.getPickRay(screen);
+      point = ray && scene.globe.pick(ray, scene);
     }
-
-    const canvas = scene.canvas;
-    const screen = new Cesium.Cartesian2(canvas.clientWidth / 2, canvas.clientHeight / 2);
-    const ray = cam.getPickRay(screen);
-    if (!ray) return null;
-    const hit = scene.globe.pick(ray, scene);
-    if (!hit) return null;
-    const carto = Cesium.Cartographic.fromCartesian(hit, Cesium.Ellipsoid.WGS84);
-    const lng = (carto.longitude * 180) / Math.PI;
-    const lat = (carto.latitude * 180) / Math.PI;
-    if (!Number.isFinite(lng) || !Number.isFinite(lat)) return null;
-    return { lng, lat };
-  } catch (e) {
-    return null;
-  }
+    point ??= cam.pickEllipsoid(screen, Cesium.Ellipsoid.WGS84);
+    if (!point) return null;
+    const carto = Cesium.Cartographic.fromCartesian(point, Cesium.Ellipsoid.WGS84);
+    const lng = Cesium.Math.toDegrees(carto.longitude);
+    const lat = Cesium.Math.toDegrees(carto.latitude);
+    if (Number.isFinite(lng) && Number.isFinite(lat)) picked = { lng, lat, point };
+  } catch (e) {}
+  return picked;
 }
 
-/** Ground point under view — ellipsoid pick with terrain ray fallback. */
+/** Ground point under view, or null. */
 export function getViewAnchor(scene) {
   return pickViewCenter(scene);
 }
 
+/** Height of the visible ground (metres above the ellipsoid; the sea counts as 0) at a position. */
+function groundAt(viewer, cartographic) {
+  try {
+    const h = viewer.scene.globe.getHeight(cartographic);
+    if (Number.isFinite(h)) return Math.max(0, h);
+  } catch (e) {}
+  return 0;
+}
+
+export function getHeightAboveGround(viewer) {
+  const carto = viewer.scene.camera.positionCartographic;
+  if (!Number.isFinite(carto?.height)) return NaN;
+  return Math.max(0, carto.height - groundAt(viewer, carto));
+}
+
 export function getCameraViewRange(viewer) {
   const center = pickViewCenter(viewer.scene);
-  if (!center) {
-    const h = viewer.scene.camera.positionCartographic?.height;
-    return clampViewRange(Number.isFinite(h) ? h : MAX_VIEW_RANGE_M);
-  }
-  const target = Cesium.Cartesian3.fromDegrees(center.lng, center.lat);
-  const dist = Cesium.Cartesian3.distance(viewer.scene.camera.position, target);
-  if (!Number.isFinite(dist) || dist < 1) {
-    const h = viewer.scene.camera.positionCartographic?.height;
-    return clampViewRange(Number.isFinite(h) ? h : MIN_VIEW_RANGE_M);
-  }
-  return clampViewRange(dist);
+  const dist = center
+    ? Cesium.Cartesian3.distance(viewer.scene.camera.positionWC, center.point)
+    : getHeightAboveGround(viewer);
+  return clampViewRange(Number.isFinite(dist) ? dist : MAX_VIEW_RANGE_M);
+}
+
+/**
+ * Heading and pitch of the view measured at the ground point it looks at, which is how lookAt takes them. Measured at
+ * the camera they differ over long distances (the planet curves away in between).
+ */
+function anglesAt(cam, point) {
+  const inv = Cesium.Matrix4.inverseTransformation(
+    Cesium.Transforms.eastNorthUpToFixedFrame(point),
+    new Cesium.Matrix4()
+  );
+  const d = Cesium.Matrix4.multiplyByPointAsVector(inv, cam.directionWC, new Cesium.Cartesian3());
+  const len = Cesium.Cartesian3.magnitude(d);
+  if (!(len > 0.5)) return { heading: cam.heading, pitch: cam.pitch };
+  return {
+    // Straight down, the heading has no meaning (the horizontal part is rounding noise): keep the camera's own.
+    heading: Math.hypot(d.x, d.y) / len > 0.02 ? Math.atan2(d.x, d.y) : cam.heading,
+    pitch: Math.asin(clamp(d.z / len, -1, 1))
+  };
+}
+
+/**
+ * The current view: the ground point being looked at, how far away it is, and from which direction. `point` is null
+ * when looking at the sky; `range` is then the height above ground.
+ */
+export function getOrbitView(viewer) {
+  const cam = viewer.scene.camera;
+  const center = pickViewCenter(viewer.scene);
+  const range = getCameraViewRange(viewer);
+  if (!center) return { point: null, range, heading: cam.heading, pitch: cam.pitch };
+  return { ...center, range, ...anglesAt(cam, center.point) };
 }
 
 /**
@@ -84,49 +121,132 @@ export function getStableCloudZoom(viewer) {
   return heightToZoom(getStableViewRange(viewer));
 }
 
+/** Panel pitch: 0 = straight down, 90 = level with the ground. */
 export function uiPitchToCameraRad(pitchDeg) {
-  const weighted = clamp(clamp(Number(pitchDeg), 0, 89.0) * PITCH_SLIDER_WEIGHT, 0, 89.0);
-  return rad(weighted - 90);
+  return rad(clamp(Number(pitchDeg), 0, 89) - 90);
 }
 
-export function resolveViewTarget(viewer, opts = {}) {
-  const cam = viewer.scene.camera;
-  const currentCenter = pickViewCenter(viewer.scene) ?? { lng: 0, lat: 0 };
-  const center = opts.center;
-  const lng = Array.isArray(center) ? Number(center[0]) : currentCenter.lng;
-  const lat = Array.isArray(center) ? Number(center[1]) : currentCenter.lat;
-
-  let range = Number.isFinite(opts.zoom) ? zoomToHeight(opts.zoom) : getCameraViewRange(viewer);
-  range = clampViewRange(range);
-  const heading = Number.isFinite(opts.bearing) ? rad(opts.bearing) : cam.heading;
-  const pitch = Number.isFinite(opts.pitch) ? uiPitchToCameraRad(opts.pitch) : cam.pitch;
-
-  return { lng, lat, range, heading, pitch };
-}
-
-export function flyCameraView(viewer, target, duration) {
-  const clamped = {
-    ...target,
-    range: clampViewRange(target.range)
-  };
-
-  const destination = Cesium.Cartesian3.fromDegrees(clamped.lng, clamped.lat);
-  const offset = new Cesium.HeadingPitchRange(clamped.heading, clamped.pitch, clamped.range);
-  const dur = Number.isFinite(duration) ? duration : 0;
-
-  if (dur <= 0) {
-    viewer.camera.lookAt(destination, offset);
-    viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
-    try {
-      viewer.scene.requestRender();
-    } catch (e) {}
-    return;
+/**
+ * Turns {center, zoom, bearing, pitch} into a full view; whatever is left out stays as it is now.
+ * Returns {point, range, heading, pitch}; point is null when there is no ground in view to turn around.
+ */
+export function resolveViewTarget(viewer, opts = {}, groundHeight) {
+  const now = getOrbitView(viewer);
+  let point = now.point;
+  if (Array.isArray(opts.center)) {
+    const carto = Cesium.Cartographic.fromDegrees(Number(opts.center[0]), Number(opts.center[1]));
+    carto.height = Math.max(0, groundHeight ?? groundAt(viewer, carto));
+    point = Cesium.Cartographic.toCartesian(carto);
   }
+  return {
+    point,
+    range: clampViewRange(Number.isFinite(opts.zoom) ? zoomToHeight(opts.zoom) : now.range),
+    heading: Number.isFinite(opts.bearing) ? rad(opts.bearing) : now.heading,
+    pitch: Number.isFinite(opts.pitch) ? uiPitchToCameraRad(opts.pitch) : now.pitch
+  };
+}
 
-  viewer.scene.camera.flyTo({
-    destination,
-    offset,
-    duration: dur
+/** Puts the camera at a view straight away. */
+export function setOrbitView(viewer, view) {
+  const cam = viewer.camera;
+  const range = clampViewRange(view.range);
+  if (view.point) {
+    // A hair off vertical: exactly straight down, lookAt forgets which way the top of the screen points.
+    const pitch = Math.max(view.pitch, -Math.PI / 2 + 1e-4);
+    cam.lookAt(view.point, new Cesium.HeadingPitchRange(view.heading, pitch, range));
+    cam.lookAtTransform(Cesium.Matrix4.IDENTITY);
+    // Tilted low over mountains the camera could end up inside one: lift it out, looking the same way.
+    const carto = cam.positionCartographic;
+    const floor = groundAt(viewer, carto) + MIN_VIEW_RANGE_M * 0.5;
+    if (carto.height < floor) {
+      cam.setView({
+        destination: Cesium.Cartesian3.fromRadians(carto.longitude, carto.latitude, floor),
+        orientation: { heading: cam.heading, pitch: cam.pitch, roll: 0 }
+      });
+    }
+  } else {
+    // Looking at the sky: stay above the same spot.
+    const carto = Cesium.Cartographic.clone(cam.positionCartographic);
+    carto.height = groundAt(viewer, carto) + range;
+    cam.setView({
+      destination: Cesium.Cartographic.toCartesian(carto),
+      orientation: { heading: view.heading, pitch: view.pitch, roll: 0 }
+    });
+  }
+  try {
+    viewer.scene.requestRender();
+  } catch (e) {}
+}
+
+/**
+ * Low over the ground and looking ahead, the spot in the middle of the screen is far away: turning should turn you on
+ * the spot, not swing you around that spot.
+ */
+export function isLookingAhead(viewer) {
+  const cam = viewer.scene.camera;
+  return (cam.positionCartographic?.height ?? Infinity) < 20_000 && cam.pitch > Cesium.Math.toRadians(-25);
+}
+
+/** Turns on the spot. */
+export function setHeading(viewer, heading) {
+  const { pitch } = viewer.camera;
+  viewer.camera.setView({ orientation: { heading, pitch, roll: 0 } });
+}
+
+let stopMove = null;
+
+/** True while the camera is on its way somewhere by itself. */
+export function isMovingByItself(viewer) {
+  return !!stopMove || !!viewer.camera._currentFlight;
+}
+
+/** Moves to a view over `seconds`, around the same ground point. Any drag or wheel turn takes over at once. */
+export function animateOrbitView(viewer, to, seconds) {
+  stopMove?.();
+  if (!(seconds > 0)) return setOrbitView(viewer, to);
+  viewer.camera.cancelFlight();
+  const from = getOrbitView(viewer);
+  if (!to.point) from.point = null;
+  const onlyTurn = to.range === from.range && to.pitch === from.pitch && isLookingAhead(viewer);
+  const startHeading = viewer.camera.heading;
+  const turnHere = Cesium.Math.negativePiToPi(to.heading - startHeading);
+  const turn = Cesium.Math.negativePiToPi(to.heading - from.heading);
+  const start = performance.now();
+  const canvas = viewer.canvas;
+  let raf = 0;
+  const stop = () => {
+    cancelAnimationFrame(raf);
+    canvas.removeEventListener('pointerdown', stop);
+    canvas.removeEventListener('wheel', stop);
+    if (stopMove === stop) stopMove = null;
+  };
+  const step = () => {
+    if (viewer.isDestroyed()) return stop();
+    const t = Math.min(1, (performance.now() - start) / (seconds * 1000));
+    const k = t * t * (3 - 2 * t);
+    if (onlyTurn) setHeading(viewer, startHeading + turnHere * k);
+    else setOrbitView(viewer, {
+      point: to.point,
+      range: from.range * Math.pow(to.range / from.range, k), // even zoom speed at every scale
+      heading: from.heading + turn * k,
+      pitch: from.pitch + (to.pitch - from.pitch) * k
+    });
+    if (t < 1) raf = requestAnimationFrame(step);
+    else stop();
+  };
+  canvas.addEventListener('pointerdown', stop);
+  canvas.addEventListener('wheel', stop, { passive: true });
+  stopMove = stop;
+  step();
+}
+
+/** Flies across the globe to a view of somewhere else. */
+export function flyToOrbitView(viewer, to, seconds) {
+  stopMove?.();
+  const dist = Cesium.Cartesian3.distance(viewer.camera.positionWC, to.point);
+  viewer.camera.flyToBoundingSphere(new Cesium.BoundingSphere(to.point, 0), {
+    offset: new Cesium.HeadingPitchRange(to.heading, to.pitch, clampViewRange(to.range)),
+    duration: seconds ?? Cesium.Math.clamp(1.5 + Math.log10(Math.max(dist, 10) / 100) * 0.7, 1.5, 4.5)
   });
 }
 
@@ -161,35 +281,6 @@ export function applyWheelZoom(viewer, wheelDelta, exact = false) {
   const newRange = clampViewRange(range / factor);
   if (Math.abs(newRange - range) < (exact ? range * 1e-6 : 0.25)) return false;
 
-  // Heading/pitch must be read in the frame of the point we orbit, not at the camera: lookAt takes them
-  // there, and over long distances the two frames differ, which made the tilt jump while zooming out.
-  let heading = cam.heading;
-  let pitch = cam.pitch;
-  try {
-    const target = Cesium.Cartesian3.fromDegrees(center.lng, center.lat);
-    const inv = Cesium.Matrix4.inverseTransformation(
-      Cesium.Transforms.eastNorthUpToFixedFrame(target),
-      new Cesium.Matrix4()
-    );
-    const d = Cesium.Matrix4.multiplyByPointAsVector(inv, cam.directionWC, new Cesium.Cartesian3());
-    const len = Cesium.Cartesian3.magnitude(d);
-    if (len > 0.5 && Number.isFinite(len)) {
-      pitch = Math.asin(clamp(d.z / len, -1, 1));
-      // Straight down, the heading has no meaning (the horizontal part is rounding noise): keep the camera's own.
-      if (Math.hypot(d.x, d.y) / len > 0.02) heading = Math.atan2(d.x, d.y);
-    }
-  } catch (e) {}
-
-  flyCameraView(
-    viewer,
-    {
-      lng: center.lng,
-      lat: center.lat,
-      range: newRange,
-      heading,
-      pitch
-    },
-    0
-  );
+  setOrbitView(viewer, { point: center.point, range: newRange, ...anglesAt(cam, center.point) });
   return true;
 }

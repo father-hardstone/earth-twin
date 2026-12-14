@@ -98,6 +98,10 @@ export const CLOUD_GLSL = `
   // Cloud density 0..1 for layer L at unit-sphere direction n (already drift-rotated).
   // h01: height within the layer, cov: layer cover from the weather map, fp: pixel footprint in km.
 
+  // Set by cloudDens: how far above the 'is there cloud' threshold the last point was. High in the bulging heart of a
+  // cloud, near zero in the dips and edges. Used to shade the relief of unbroken decks.
+  float cloudBulk = 0.0;
+
   // altKm: height above the sea at this point, so the 3D detail changes with height too.
   float cloudDens(int L, vec3 n, float h01, float cov, float fp, float altKm) {
     float fpRaw = fp;
@@ -138,6 +142,7 @@ export const CLOUD_GLSL = `
     }
     base = (base - 0.5) * 1.5 + 0.5;
     float thr = 1.08 - cov * 1.0;
+    cloudBulk = base - thr;
     // Soften the cloud edge in proportion to the pixel size: far clouds blur out (as they do in real haze)
     // instead of showing single samples that caught a speck of cloud.
     // Widened to both sides, so the cover does not thin out with distance.
@@ -244,18 +249,18 @@ export const CLOUD_GLSL = `
       if (covSeg < 0.02) continue;
 
       // Far/near follows the pixel footprint (smooth across the screen). Far: one position-only sample.
-      // Near: steps that are fine close to the camera and grow with distance, but never fewer than about eight
+      // Near: steps that are fine close to the camera and grow with distance, but never fewer than about six
       // through the layer, so a cloud is never reduced to one flat slice. The per-pixel start offset turns what
-      // error is left into fine grain, which the upscale in the atmosphere stage averages away.
+      // error is left into fine grain, which blending over frames and the upscale average away.
       float farW = smoothstep(12.0, 50.0, fp);
       bool single = farW > 0.95;
       float stepMin = 0.12 * L_THICK[L];
       float fp0 = fp;
       float tcur = tin;
       float ds = len;
-      for (int k = 0; k < 48; k++) {
+      for (int k = 0; k < 40; k++) {
         if (tcur >= tout) break;
-        ds = single ? len : min(max(stepMin, min(tcur * 0.12, len * 0.125)), tout - tcur);
+        ds = single ? len : min(max(stepMin, min(tcur * 0.16, len * 0.17)), tout - tcur);
         // One step covering the whole segment: sample its middle (a random spot printed hatching from orbit).
         bool whole = ds >= tout - tin - 1e-4;
         float t = (single || whole) ? tin + 0.5 * len : tcur + ds * ign;
@@ -278,11 +283,12 @@ export const CLOUD_GLSL = `
         float thickK = mix(1.0, shp.y / L_THICK[L], farW);
         float dens = cloudDens(L, n, h01, cov, fp, r - R) * allow;
         if (dens < 0.012) continue;
+        float relief = smoothstep(0.05, 1.0, cloudBulk);
 
         // --- light ---
         float sEff = dot(up, sun) + sqrt(2.0 * (r - R) / R);        // the Sun stays visible longer up high
         float direct = smoothstep(-0.03, 0.14, sEff);
-        vec3 sunCol = mix(vec3(1.0, 0.33, 0.09), vec3(1.0, 0.97, 0.92), smoothstep(0.0, 0.32, sEff));
+        vec3 sunCol = mix(vec3(1.0, 0.33, 0.09), vec3(1.0, 0.95, 0.87), smoothstep(0.0, 0.32, sEff));
         sunCol *= 0.30 + 0.70 * smoothstep(-0.03, 0.10, sEff);
 
         // Lighting changes smoothly with distance: self-shadowing taps up close, a single sunward tap far away.
@@ -298,7 +304,7 @@ export const CLOUD_GLSL = `
             if (hl > 1.0 || hl < 0.0) continue;
             ld += cloudDens(L, cloudRot(pl / rl, u_cloudTime * L_SPIN[L]), hl, cov, max(fp * 2.0, 0.15), rl - R);
           }
-          Tn = 0.30 + 0.70 * exp(-L_SIGMA[L] * ld * 0.45);
+          Tn = 0.16 + 0.84 * exp(-L_SIGMA[L] * ld * 0.55);
         }
         if (wN < 1.0) {
           vec3 tang = sun - up * dot(sun, up);
@@ -308,12 +314,12 @@ export const CLOUD_GLSL = `
             vec3 un = normalize(up + (tang / tl) * (max(3.0, fp * 1.6) / R));
             dN = cloudDens(L, cloudRot(un, u_cloudTime * L_SPIN[L]), h01, cov, fp, shp.x + h01 * shp.y);
           }
-          Tf = (0.60 + 0.40 * exp(-1.4 * dN)) * mix(0.9, 1.0, h01);
+          Tf = (0.42 + 0.58 * exp(-1.8 * dN)) * mix(0.85, 1.0, h01);
         }
         float Tl = mix(Tf, Tn, wN);
-        vec3 skyAmb = vec3(0.46, 0.58, 0.82) * mix(0.35, 1.0, h01);
+        vec3 skyAmb = vec3(0.54, 0.63, 0.80) * mix(0.35, 1.0, h01);
         float ambK = 0.015 + 0.985 * smoothstep(-0.28, 0.12, sEff);
-        vec3 lit = sunCol * Tl * direct * phase * 0.78 + skyAmb * ambK * 0.44;
+        vec3 lit = sunCol * Tl * direct * phase * mix(0.62, 1.10, relief) + skyAmb * ambK * 0.34;
         lit *= mix(0.86, 1.0, smoothstep(0.0, 0.5, h01));            // slightly dim cloud bellies
 
         float a = 1.0 - exp(-L_SIGMA[L] * dens * ds * thickK);

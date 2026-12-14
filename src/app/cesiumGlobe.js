@@ -17,6 +17,7 @@ import { loadTerrain, updateTerrainExaggeration } from './cesiumAssets.js';
 import { createHybridBuildings } from './buildingsHybrid.js';
 import { configureAtmosphere, createAltitudeAtmosphere } from './cesiumAtmosphere.js';
 import { configureInteraction, syncCameraToState } from './cesiumInteraction.js';
+import { createSteering } from './steering.js';
 import { createSurfaceControls } from './cesiumSurfaceControls.js';
 import { landOnSurface, flyToSunEvent } from './cesiumSurfaceNav.js';
 import { createEsriNoDataPolicy, createAdaptiveTileDetail } from './cesiumTileLoading.js';
@@ -25,7 +26,8 @@ import { createScaledMoon } from './cesiumMoon.js';
 import { addAtmosphereRim } from './atmosphereRim.js';
 import { createMapAdapter } from './cesiumAdapter.js';
 import { configureCesiumCartography } from './cesiumCartography.js';
-import { ESRI_WORLD_IMAGERY_TILES } from '../config/endpoints.js';
+import { ESRI_DARK_TILES, ESRI_WORLD_IMAGERY_TILES } from '../config/endpoints.js';
+import { createRenderPacing } from './renderPacing.js';
 import { addPolarCaps } from './polarCaps.js';
 import { addOceanSurface } from './oceanSurface.js';
 
@@ -91,6 +93,8 @@ export async function initCesiumGlobe(ctx, containerEl, initialView) {
     selectionIndicator: false,
     timeline: false,
     vrButton: false,
+    // Nothing here needs sorted see-through layers, and its float buffers cost ~85 MB of graphics memory.
+    orderIndependentTranslucency: false,
     // Explicit base imagery: the default (Cesium ion / Bing) needs a valid ion token,
     // and without one the base layer never becomes ready so the globe never draws.
     // Esri is Web Mercator: it ends near 85 degrees. Clip it there; the polar-cap layers (below) take over.
@@ -115,16 +119,18 @@ export async function initCesiumGlobe(ctx, containerEl, initialView) {
   viewer.useDefaultRenderLoop = false;
 
   // Performance & Quality Optimization Pipeline
-  viewer.resolutionScale = window.devicePixelRatio || 1.0; 
   // Tile detail is driven by createAdaptiveTileDetail (below): crisp at rest, coarser while moving.
   viewer.scene.globe.maximumScreenSpaceError = 2.0;
   viewer.scene.globe.preloadAncestors = true; // Surface textures load first
-  viewer.scene.globe.tileCacheSize = 512; // Enough for fly-bys without hoarding GPU memory
+  viewer.scene.globe.tileCacheSize = 256; // Enough for fly-bys; older tiles come back from the on-disk tile cache
   viewer.scene.globe.depthTestAgainstTerrain = true;
 
   // Interaction & Controls Setup
-  const cleanupInteraction = configureInteraction(viewer);
+  const steering = createSteering();
+  ctx.steering = steering;
+  const cleanupInteraction = configureInteraction(viewer, steering);
   const surfaceControls = createSurfaceControls(viewer, {
+    steering,
     onModeChange: (surface) => {
       const status = ctx.elements?.status;
       if (!status) return;
@@ -138,17 +144,35 @@ export async function initCesiumGlobe(ctx, containerEl, initialView) {
       }, 4000);
     }
   });
+  const belowLabels = viewer.imageryLayers.length;
   const cartography = configureCesiumCartography(viewer);
+  // Dark Matter view: a plain dark map over the satellite picture (under the labels). Made on first use.
+  let darkLayer = null;
+  ctx.setDarkMapVisible = (visible) => {
+    if (visible && !darkLayer) {
+      darkLayer = viewer.imageryLayers.addImageryProvider(
+        new Cesium.UrlTemplateImageryProvider({
+          url: ESRI_DARK_TILES,
+          maximumLevel: 16,
+          credit: new Cesium.Credit('Dark map © Esri')
+        }),
+        belowLabels
+      );
+    }
+    if (darkLayer) darkLayer.show = !!visible;
+  };
   // Expose a hook for shared UI logic (scene.js) to toggle cartography.
   ctx.setCartographyVisible = cartography?.setVisible;
 
   let buildingsLayer = null;
+  let terrainInUse = '';
   const refreshTerrain = async () => {
-    // 1. Terrain & Water Mask
-    if (ctx.state.terrainEnabled) {
-      await loadTerrain(viewer, ctx.state.waterMaskEnabled);
-    } else {
-      viewer.terrainProvider = new Cesium.EllipsoidTerrainProvider();
+    // 1. Terrain & Water Mask. Only when it changed: a new provider throws away every loaded tile.
+    const wanted = `${ctx.state.terrainEnabled}/${ctx.state.waterMaskEnabled}`;
+    if (wanted !== terrainInUse) {
+      terrainInUse = wanted;
+      if (ctx.state.terrainEnabled) await loadTerrain(viewer, ctx.state.waterMaskEnabled);
+      else viewer.terrainProvider = new Cesium.EllipsoidTerrainProvider();
     }
 
     // 2. Hybrid 3D buildings (Google mesh + OSM footprint fallback)
@@ -165,18 +189,12 @@ export async function initCesiumGlobe(ctx, containerEl, initialView) {
   refreshTerrain();
 
   // UHD Visuals (Tuned for Skybox clarity and maximum sharpness)
-  // Render at a fixed 1440 px height (supersampled when the window is smaller, e.g. 1080p), which the
-  // browser then downsamples: much finer glare, rays and edges than rendering 1:1. Capped at 2x.
-  const RENDER_TARGET_HEIGHT_PX = 1440;
-  const applyRenderResolution = () => {
-    const cssHeight = viewer.canvas.clientHeight || window.innerHeight || 1080;
-    viewer.resolutionScale = Math.min(2, Math.max(1, RENDER_TARGET_HEIGHT_PX / cssHeight));
-  };
-  applyRenderResolution();
-  window.addEventListener('resize', applyRenderResolution);
+  // Drawn at 1440 px height (supersampled when the window is smaller) and downsampled by the browser; comes down
+  // towards 1080 by itself when the graphics card cannot keep up. Also halves the frame rate while idle.
+  const pacing = createRenderPacing(viewer, { maxHeight: 1440, minHeight: 1080 });
   viewer.scene.msaaSamples = 1; // Disabled per user request
   viewer.scene.postProcessStages.fxaa.enabled = false; // Disabled per user request
-  const adaptiveTiles = createAdaptiveTileDetail(viewer);
+  const adaptiveTiles = createAdaptiveTileDetail(viewer, () => pacing.idle);
 
   // Lighting & Sun
   viewer.clock.currentTime = Cesium.JulianDate.now();
@@ -276,6 +294,14 @@ export async function initCesiumGlobe(ctx, containerEl, initialView) {
     // is drawn on top of the sky).
     scattering = addScatteringAtmosphere(viewer, { clouds: !!ctx.state.cloudsEnabled });
     // Clouds live inside this stage; the Clouds switch just fades them in and out.
+    ctx.setAtmosphereVisible = (on) => {
+      if (scattering.isEnabled() === !!on) return;
+      scattering.setEnabled(on);
+      // Off means no air at all, not Cesium's own atmosphere instead.
+      viewer.scene.skyAtmosphere.show = false;
+      viewer.scene.globe.showGroundAtmosphere = false;
+      viewer.scene.fog.enabled = false;
+    };
     viewer._cloudLayers = { setVisible: (on) => scattering.setClouds(on) };
     // 'both' (default): refracted, glaring physical sun + a camera lens layer (spikes, ghosts).
     // 'physical': eye view only. 'lens': the legacy lens-flare-only look.
@@ -298,11 +324,7 @@ export async function initCesiumGlobe(ctx, containerEl, initialView) {
     cameraController.maximumZoomDistance = MAX_VIEW_RANGE_M;
 
     // Wheel zoom handled in configureInteraction (consistent range-based zoom).
-    cameraController.tiltEventTypes = [
-      Cesium.CameraEventType.RIGHT_DRAG,
-      Cesium.CameraEventType.MIDDLE_DRAG,
-      { eventType: Cesium.CameraEventType.LEFT_DRAG, modifier: Cesium.KeyboardEventModifier.CTRL }
-    ];
+    cameraController.tiltEventTypes = [];
     cameraController.lookEventTypes = [];
     cameraController.zoomEventTypes = [];
     cameraController.enableZoom = false;
@@ -352,7 +374,8 @@ export async function initCesiumGlobe(ctx, containerEl, initialView) {
       if (ctx.elements.fpsMonitor) {
         ctx.elements.fpsMonitor.textContent = `${fps} FPS`;
         // Color coding for visual feedback
-        if (fps >= 55) ctx.elements.fpsMonitor.style.color = 'rgba(100, 255, 100, 0.5)';
+        if (pacing.idle) ctx.elements.fpsMonitor.style.color = 'rgba(200, 210, 230, 0.5)'; // resting on purpose
+        else if (fps >= 55) ctx.elements.fpsMonitor.style.color = 'rgba(100, 255, 100, 0.5)';
         else if (fps >= 30) ctx.elements.fpsMonitor.style.color = 'rgba(255, 255, 100, 0.5)';
         else ctx.elements.fpsMonitor.style.color = 'rgba(255, 100, 100, 0.5)';
       }
@@ -427,9 +450,15 @@ export async function initCesiumGlobe(ctx, containerEl, initialView) {
   const renderLoop = () => {
     if (destroyed) return;
     renderRaf = window.requestAnimationFrame(renderLoop);
+    if (!pacing.shouldDraw(performance.now())) return;
     try {
       viewer.resize();
-      viewer.render();
+      pacing.beginDraw();
+      try {
+        viewer.render();
+      } finally {
+        pacing.endDraw();
+      }
     } catch (e) {
       const msg = String(e?.message || e || '');
       const isZeroSize =
@@ -492,6 +521,9 @@ export async function initCesiumGlobe(ctx, containerEl, initialView) {
     } catch (e) {}
     try {
       surfaceControls.destroy();
+    } catch (e) {}
+    try {
+      pacing.destroy();
     } catch (e) {}
     try {
       adaptiveTiles.destroy();

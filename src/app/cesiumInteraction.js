@@ -1,8 +1,18 @@
 import * as Cesium from 'cesium';
-import { applyWheelZoom, getCameraViewRange } from './cesiumCamera.js';
+import {
+  applyWheelZoom,
+  getCameraViewRange,
+  getOrbitView,
+  getViewAnchor,
+  isLookingAhead,
+  isMovingByItself,
+  setHeading,
+  setOrbitView
+} from './cesiumCamera.js';
 import { heightToZoom } from './cesiumUtils.js';
 
-export function configureInteraction(viewer) {
+/** Mouse control of the camera. What stays steady while dragging is decided by `steering` (see steering.js). */
+export function configureInteraction(viewer, steering) {
   const controller = viewer.scene.screenSpaceCameraController;
 
   // Disable Cesium's default mouse camera inputs so they don't fight custom math.
@@ -57,47 +67,86 @@ export function configureInteraction(viewer) {
   let yawRate = 0;
   let pitchRate = 0;
 
+  const clamp = (n, a, b) => Math.max(a, Math.min(b, n));
+  const { Cartesian3, Cartographic } = Cesium;
+
+  /** Turns the camera around the centre of the planet: `yaw` about axisYaw plus `pitch` about axisPitch. */
+  const turnAbout = (camera, axisYaw, yaw, axisPitch, pitch) => {
+    const axis = Cartesian3.add(
+      Cartesian3.multiplyByScalar(axisYaw, yaw, new Cartesian3()),
+      Cartesian3.multiplyByScalar(axisPitch, pitch, new Cartesian3()),
+      new Cartesian3()
+    );
+    const angle = Cartesian3.magnitude(axis);
+    // camera.rotate turns the opposite way to its angle.
+    if (angle > 1e-12) camera.rotate(Cartesian3.divideByScalar(axis, angle, axis), -angle);
+  };
+
+  // Free: roll the globe around the screen's own axes. Nothing is held; north ends up anywhere.
+  const rollFree = (camera, yaw, pitch) => turnAbout(camera, camera.upWC, yaw, camera.rightWC, pitch);
+
+  // Steady: slide over the ground along your own forward and sideways directions, so tilt and horizon stay put.
+  const slideSteady = (camera, yaw, pitch) => {
+    const up = Cartesian3.normalize(camera.positionWC, new Cartesian3());
+    // "Ahead" on the ground: where you look, flattened (the top of the screen when looking straight down).
+    const ahead = Cartesian3.add(camera.directionWC, camera.upWC, new Cartesian3());
+    Cartesian3.subtract(ahead, Cartesian3.multiplyByScalar(up, Cartesian3.dot(ahead, up), new Cartesian3()), ahead);
+    if (Cartesian3.magnitude(ahead) < 1e-6) return rollFree(camera, yaw, pitch);
+    Cartesian3.normalize(ahead, ahead);
+    turnAbout(camera, ahead, yaw, Cartesian3.cross(ahead, up, new Cartesian3()), pitch);
+  };
+
+  // North up: sideways turns the globe around its poles, up and down travels between them.
+  const POLE_LIMIT = Cesium.Math.toRadians(88);
+  const slideNorth = (camera, yaw, pitch) => {
+    const carto = Cartographic.clone(camera.positionCartographic);
+    const { heading, pitch: look } = camera;
+    carto.longitude += yaw / Math.max(0.1, Math.cos(carto.latitude));
+    carto.latitude = clamp(carto.latitude - pitch, -POLE_LIMIT, POLE_LIMIT);
+    camera.setView({
+      destination: Cartographic.toCartesian(carto),
+      orientation: { heading, pitch: look, roll: 0 }
+    });
+  };
+
+  // Auto holds you steady once the planet is close enough to have an up and a down.
+  const STEADY_BELOW_M = 3_000_000;
+  let steady = false;
+  const currentStyle = (camera) => {
+    if (steering.mode !== 'auto') return steering.mode;
+    steady = (getHeightMeters(camera) ?? Infinity) < STEADY_BELOW_M * (steady ? 1.1 : 0.9);
+    return steady ? 'steady' : 'free';
+  };
   const applyRotation = (camera, yaw, pitch) => {
     if (!Number.isFinite(yaw) || !Number.isFinite(pitch)) return;
     if (Math.abs(yaw) < 1e-12 && Math.abs(pitch) < 1e-12) return;
-
-    // Axis-free: rotate around the camera's current local axes (not world north/up).
-    const rightAxis = Cesium.Cartesian3.clone(camera.right);
-    const upAxis = Cesium.Cartesian3.clone(camera.up);
-
-    // Compose rotations using quaternions for stable tumbling across poles.
-    const qYaw = Cesium.Quaternion.fromAxisAngle(upAxis, yaw);
-    const qPitch = Cesium.Quaternion.fromAxisAngle(rightAxis, pitch);
-    const q = Cesium.Quaternion.multiply(qYaw, qPitch, new Cesium.Quaternion());
-    Cesium.Quaternion.normalize(q, q);
-
-    const rot = Cesium.Matrix3.fromQuaternion(q);
-
-    const axisFromMat = (m) => {
-      const x = m[7] - m[5];
-      const y = m[2] - m[6];
-      const z = m[3] - m[1];
-      const axis = new Cesium.Cartesian3(x, y, z);
-      const mag = Cesium.Cartesian3.magnitude(axis);
-      if (mag < 1e-12) return null;
-      return Cesium.Cartesian3.multiplyByScalar(axis, 1 / mag, axis);
-    };
-
-    const angleFromMat = (m) => {
-      const trace = m[0] + m[4] + m[8];
-      const cos = Math.max(-1, Math.min(1, (trace - 1) * 0.5));
-      return Math.acos(cos);
-    };
-
-    const axis = axisFromMat(rot);
-    const angle = angleFromMat(rot);
-    if (!axis || !Number.isFinite(angle) || angle < 1e-12) return;
-
-    // Use Cesium's camera.rotate for the actual camera update.
-    camera.rotate(axis, angle);
+    const style = currentStyle(camera);
+    if (style === 'north') slideNorth(camera, yaw, pitch);
+    else if (style === 'steady') slideSteady(camera, yaw, pitch);
+    else rollFree(camera, yaw, pitch);
   };
 
-  const clamp = (n, a, b) => Math.max(a, Math.min(b, n));
+  // After a change of mode, or on coming in close, ease into what the mode keeps: a level horizon, north on top.
+  const LEVEL_RATE = 5; // per second
+  const settle = (camera, dtSec) => {
+    const style = currentStyle(camera);
+    if (style === 'free' || isMovingByItself(viewer) || !getViewAnchor(viewer.scene)) return;
+    const keep = Math.exp(-LEVEL_RATE * dtSec);
+    const ease = (angle) => (Math.abs(angle) < 0.002 ? 0 : angle * keep);
+    // Looking straight down, roll and heading are the same turn: only a tilted view has a horizon to level.
+    const roll = Cesium.Math.negativePiToPi(camera.roll);
+    if (Math.abs(roll) > 1e-4 && camera.pitch > -1.5) {
+      camera.setView({ orientation: { heading: camera.heading, pitch: camera.pitch, roll: ease(roll) } });
+    }
+    if (style === 'north' && isLookingAhead(viewer)) {
+      const off = Cesium.Math.negativePiToPi(camera.heading);
+      if (Math.abs(off) > 1e-4) setHeading(viewer, ease(off));
+    } else if (style === 'north') {
+      const view = getOrbitView(viewer);
+      const off = Cesium.Math.negativePiToPi(view.heading);
+      if (Math.abs(off) > 1e-4) setOrbitView(viewer, { ...view, heading: ease(off) });
+    }
+  };
 
   const getHeightMeters = (camera) => {
     const h = camera?.positionCartographic?.height;
@@ -135,7 +184,7 @@ export function configureInteraction(viewer) {
   let pendingDx = 0; // pointer travel since the last frame, used directly in look-around
   let pendingDy = 0;
   const updateLookMode = (camera, height) => {
-    if (!Number.isFinite(height) || height > LOOK_MAX_HEIGHT_M) {
+    if (!Number.isFinite(height) || height > LOOK_MAX_HEIGHT_M || steering.mode === 'north') {
       lookMode = false;
     } else if (lookMode) {
       if (camera.pitch < LOOK_EXIT_PITCH) lookMode = false;
@@ -148,12 +197,59 @@ export function configureInteraction(viewer) {
     if (!Number.isFinite(yawLeft) || !Number.isFinite(pitchUp)) return;
     if (Math.abs(yawLeft) < 1e-12 && Math.abs(pitchUp) < 1e-12) return;
     const heading = camera.heading - yawLeft; // turning left = heading decreases
-    const pitch = clamp(camera.pitch + pitchUp, -LOOK_PITCH_LIMIT, LOOK_PITCH_LIMIT);
+    const pitch = clamp(camera.pitch + (steering.holdTilt ? 0 : pitchUp), -LOOK_PITCH_LIMIT, LOOK_PITCH_LIMIT);
     camera.setView({ orientation: { heading, pitch, roll: 0 } });
+  };
+
+  // Right-drag (or middle-drag, or Ctrl+drag): swing around the spot in the middle of the view. Sideways turns, up and
+  // down tilts. North up leaves out the turning, Hold tilt the tilting.
+  let swinging = false;
+  let swingPos = null;
+  let pendingTurn = 0; // pixels
+  let pendingTilt = 0;
+  const swingStart = (e) => {
+    swinging = true;
+    swingPos = Cesium.Cartesian2.clone(e.position);
+    yawRate = 0;
+    pitchRate = 0;
+    viewer.camera.cancelFlight();
+  };
+  const swingEnd = () => {
+    swinging = false;
+    swingPos = null;
+  };
+  const swingMove = (pos) => {
+    if (!swinging || !swingPos) return false;
+    pendingTurn += pos.x - swingPos.x;
+    pendingTilt += pos.y - swingPos.y;
+    swingPos = Cesium.Cartesian2.clone(pos);
+    return true;
+  };
+  const { RIGHT_DOWN, RIGHT_UP, MIDDLE_DOWN, MIDDLE_UP, LEFT_DOWN, LEFT_UP, MOUSE_MOVE } = Cesium.ScreenSpaceEventType;
+  const { CTRL } = Cesium.KeyboardEventModifier;
+  handler.setInputAction(swingStart, RIGHT_DOWN);
+  handler.setInputAction(swingEnd, RIGHT_UP);
+  handler.setInputAction(swingStart, MIDDLE_DOWN);
+  handler.setInputAction(swingEnd, MIDDLE_UP);
+  handler.setInputAction(swingStart, LEFT_DOWN, CTRL);
+  handler.setInputAction(swingEnd, LEFT_UP, CTRL);
+  handler.setInputAction((m) => swingMove(m.endPosition), MOUSE_MOVE, CTRL);
+  const applySwing = (turnPx, tiltPx) => {
+    const turn = steering.mode === 'north' ? 0 : (turnPx / Math.max(1, canvas.clientWidth)) * Math.PI;
+    const tilt = steering.holdTilt ? 0 : (-tiltPx / Math.max(1, canvas.clientHeight)) * Math.PI * 0.6;
+    if (!turn && !tilt) return;
+    const view = getOrbitView(viewer);
+    if (!view.point) return applyLook(viewer.camera, turn, -tilt); // sky: nothing to swing around, so look around
+    setOrbitView(viewer, {
+      ...view,
+      heading: view.heading + turn,
+      pitch: clamp(view.pitch + tilt, -Math.PI / 2, Cesium.Math.toRadians(-1))
+    });
   };
 
   handler.setInputAction((movement) => {
     dragging = true;
+    viewer.camera.cancelFlight();
     lastPos = movement?.position ? Cesium.Cartesian2.clone(movement.position) : null;
     yawRate = 0; // grabbing the globe stops any coasting
     pitchRate = 0;
@@ -165,9 +261,8 @@ export function configureInteraction(viewer) {
   }, Cesium.ScreenSpaceEventType.LEFT_DOWN);
 
   handler.setInputAction((movement) => {
-    if (!dragging) return;
     const pos = movement?.endPosition;
-    if (!pos) return;
+    if (!pos || swingMove(pos) || !dragging) return;
 
     if (lastPos) {
       pendingDx += pos.x - lastPos.x;
@@ -178,6 +273,8 @@ export function configureInteraction(viewer) {
   }, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
 
   handler.setInputAction(() => {
+    swingEnd(); // Ctrl may have been let go first
+    if (!dragging) return;
     dragging = false;
     lastPos = null;
     // Coast at the smoothed drag speed, unless the pointer had already come to rest.
@@ -216,6 +313,17 @@ export function configureInteraction(viewer) {
       const take = Math.abs(pendingZoomSteps) < 0.01 ? pendingZoomSteps : pendingZoomSteps * dr;
       pendingZoomSteps -= take;
       if (!applyWheelZoom(viewer, take * 120, true)) pendingZoomSteps = 0; // at a limit: drop the rest
+    }
+
+    if (pendingTurn !== 0 || pendingTilt !== 0) {
+      const last = Math.abs(pendingTurn) + Math.abs(pendingTilt) < 0.05;
+      const turnPx = last ? pendingTurn : pendingTurn * drain;
+      const tiltPx = last ? pendingTilt : pendingTilt * drain;
+      pendingTurn -= turnPx;
+      pendingTilt -= tiltPx;
+      applySwing(turnPx, tiltPx);
+    } else if (!dragging && !swinging) {
+      settle(camera, dtSec);
     }
 
     const inLookMode = updateLookMode(camera, getHeightMeters(camera));

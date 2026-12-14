@@ -10,7 +10,6 @@ function clamp(value, min, max) {
 export function enforceOrientationConstraints(ctx) {
   const { map, state, elements } = ctx;
   const hardLock = state.projection === 'flat' || state.currentView === VIEW.DARK;
-  const axisLock = Boolean(state.fixedAxis) && !hardLock;
 
   if (!map) return;
   if (ctx.renderer === 'cesium') {
@@ -23,7 +22,7 @@ export function enforceOrientationConstraints(ctx) {
     map.dragPan?.enable?.();
   } catch (e) {}
 
-  if (hardLock || axisLock) {
+  if (hardLock) {
     try {
       // Hard lock: keep the camera level and north-up.
       // Axis lock: keep only the tilt (pitch) fixed; allow side-to-side rotation.
@@ -145,6 +144,8 @@ export function applyCommonScene(ctx) {
     const atmosphereActive = Boolean(state.atmosphereEnabled) && state.currentView !== VIEW.DARK;
     const mapEl = document.getElementById('map');
     if (mapEl) mapEl.classList.toggle('atmosphere-on', atmosphereActive);
+    ctx.setAtmosphereVisible?.(atmosphereActive);
+    ctx.setDarkMapVisible?.(state.currentView === VIEW.DARK);
     applyLighting(ctx);
 
     // Sync 3D cloud visibility in Cesium
@@ -306,12 +307,5 @@ export function syncViewState(ctx) {
   }
   if (elements.viewDark) {
     elements.viewDark.checked = state.currentView === VIEW.DARK;
-  }
-}
-
-export function syncProjectionState(ctx) {
-  const { state, elements } = ctx;
-  if (elements.projToggle) {
-    elements.projToggle.checked = state.projection === 'globe';
   }
 }
