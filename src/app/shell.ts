@@ -120,7 +120,7 @@ export function renderAppShell() {
         <button id="btn-earth-moon" class="map-hud__btn" type="button" aria-label="See the Earth and the Moon together" data-tip="See the Earth and the Moon together"></button>
         <button id="btn-moon" class="map-hud__btn" type="button" aria-label="Fly to the Moon" data-tip="Fly to the Moon"></button>
         <span class="map-hud__gap" aria-hidden="true"></span>
-        <button id="btn-capture" class="map-hud__btn" type="button" aria-label="Save a picture of this view" data-tip="Save a picture of this view"></button>
+        <button id="btn-capture" class="map-hud__btn" type="button" aria-label="Save a picture of this view" data-tip="Save a picture of this view" aria-haspopup="menu" aria-expanded="false"></button>
         <button id="btn-fullscreen" class="map-hud__btn" type="button" aria-label="Fullscreen" data-tip="Fullscreen" data-key="F"></button>
       </div>
       <div id="view-mode-menu" class="mode-menu" role="menu" aria-label="View mode" hidden>
@@ -136,6 +136,7 @@ export function renderAppShell() {
           <dt>W A S D</dt><dd>fly, below 100 km</dd>
         </dl>
       </div>
+      <div id="picture-menu" class="mode-menu" role="menu" aria-label="Save a picture" hidden></div>
       <div class="map-hud__stack" role="group" aria-label="Zoom and rotation controls">
         <button id="btn-zoom-in" class="map-hud__btn map-hud__btn--stack" type="button" aria-label="Zoom in" data-tip="Zoom in" data-key="+" data-tip-side="left"></button>
         <button id="btn-zoom-out" class="map-hud__btn map-hud__btn--stack" type="button" aria-label="Zoom out" data-tip="Zoom out" data-key="-" data-tip-side="left"></button>

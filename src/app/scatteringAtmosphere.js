@@ -122,6 +122,12 @@ const COMMON = `
         float distM = length(e.xyz / e.w);
       #endif
       tMax = length(dirW * TO_SPHERE) * distM * 0.001; // scaled-frame km
+      // Rays passing just over the planet, seen from high up, can hit the invisible shell that hides the Moon behind
+      // the glow (atmosphereRim.js). It is not a surface: the air continues through it, or the edge comes out jagged.
+      if (tg.x < 0.0 && length(o) - R > 200.0 && length(o + d * tMax) - R < 14.0) {
+        tMax = 1e9;
+        return false;
+      }
       // Far terrain: the depth buffer's distance is coarse (visible bands), but the ground is almost the
       // planet sphere out there, so use the analytic hit. Near geometry keeps the exact depth distance, and near the
       // ground so does anything standing well in front of the sphere (a distant mountain), or its haze would jump at
@@ -340,6 +346,34 @@ const FRAGMENT = `
   uniform sampler2D u_cloudTex; // half-resolution clouds, blended over frames
   ${CLOUD_GLSL}
 
+  // Ring of fire: seen from orbit with the Sun behind the planet, sunlight refracted and scattered by the air rim glows
+  // round the dark disc. Single scattering at true scale gives only a 1-2 px hairline, so add the glow explicitly as a
+  // function of the ray's closest approach to the planet (impact parameter). It reaches past the top of the atmosphere.
+  vec3 limbGlow(vec3 o, vec3 d, float mu, float camR) {
+    // Planet's angular radius as seen from the camera, and this pixel ray's angle from the Sun.
+    float alpha = asin(clamp(R / camR, 0.0, 1.0));
+    float theta = acos(clamp(mu, -1.0, 1.0));
+    // The Sun must sit behind (or just beside) the planet's disc: full glow when it is inside the disc,
+    // fading out over about one more disc-radius beyond the limb. A Sun far from the planet makes no ring.
+    float behind = 1.0 - smoothstep(0.6 * alpha, 2.0 * alpha, theta);
+    // Size in view: a speck of a planet (far away) gets a faint hairline; once the planet fills the view
+    // (close in) the real atmosphere rim takes over, so the added glow fades out.
+    float sizeW = smoothstep(0.004, 0.08, alpha) * (1.0 - smoothstep(0.45, 0.9, alpha));
+    float ringW = behind * sizeW;
+    float b = length(o - d * dot(o, d));
+    float h = b - R;
+    // Layered by altitude like the real rim: the dense low air shows blue-white on the inner edge, the
+    // thinner air above it glows orange-red further out.
+    // The tail must reach nothing gradually: cut anywhere while still visible it prints a hard edge against black.
+    float g = (h > 0.0 ? exp(-h / 55.0) : exp(h / 8.0)) * smoothstep(-8.0, 14.0, h) * (1.0 - smoothstep(60.0, 300.0, h));
+    float gBlue = exp(-pow((h - 2.0) / 16.0, 2.0));
+    vec3 fire = mix(vec3(1.0, 0.42, 0.10), vec3(1.0, 0.85, 0.55), 1.0 - smoothstep(0.0, alpha, theta));
+    vec3 glow = fire * g * ringW * 0.9 + vec3(0.30, 0.52, 1.0) * gBlue * ringW * 0.9;
+    // Noise under one colour step, so the faint outer fade does not show as bands.
+    float grain = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5;
+    return max(glow + grain / 255.0 * step(0.002, glow.r), 0.0);
+  }
+
   // Optical depths along the view ray. Smooth, so a few steps do (dense at both ends, like the glow's).
   vec3 viewOd(vec3 o, vec3 d, float t0, float seg) {
     vec3 od = vec3(0.0);
@@ -396,7 +430,12 @@ const FRAGMENT = `
     vec2 span = airSpan(o, d, tg, tMax);
     float t0 = span.x;
     float t1 = span.y;
-    if (t1 <= t0) { out_FragColor = vec4(base.rgb * (hit ? 1.0 : u_stars), base.a); return; }
+    if (t1 <= t0) {   // outside the air: sky (with the outer fade of the glow), or something beyond it
+      vec3 sky = base.rgb * (hit ? 1.0 : u_stars);
+      if (!hit) sky += limbGlow(o, d, dot(d, sun), camR);
+      out_FragColor = vec4(sky, base.a);
+      return;
+    }
 
     float mu = dot(d, sun);
     vec4 cl;
@@ -477,29 +516,7 @@ const FRAGMENT = `
       add *= 1.0 - cl.a * behind;
     }
     vec3 rgb = col + add * (1.0 - col * 0.5);
-    // Ring of fire: seen from orbit with the Sun behind the planet, sunlight refracted and scattered by the
-    // air rim glows round the dark disc. Single scattering at true scale gives only a 1-2 px hairline, so add
-    // the glow explicitly as a function of the ray's closest approach to the planet (impact parameter).
-    {
-      // Planet's angular radius as seen from the camera, and this pixel ray's angle from the Sun.
-      float alpha = asin(clamp(R / camR, 0.0, 1.0));
-      float theta = acos(clamp(mu, -1.0, 1.0));
-      // The Sun must sit behind (or just beside) the planet's disc: full glow when it is inside the disc,
-      // fading out over about one more disc-radius beyond the limb. A Sun far from the planet makes no ring.
-      float behind = 1.0 - smoothstep(0.6 * alpha, 2.0 * alpha, theta);
-      // Size in view: a speck of a planet (far away) gets a faint hairline; once the planet fills the view
-      // (close in) the real atmosphere rim takes over, so the added glow fades out.
-      float sizeW = smoothstep(0.004, 0.08, alpha) * (1.0 - smoothstep(0.45, 0.9, alpha));
-      float ringW = behind * sizeW;
-      float b = length(o - d * dot(o, d));
-      float h = b - R;
-      // Layered by altitude like the real rim: the dense low air shows blue-white on the inner edge, the
-      // thinner air above it glows orange-red further out.
-      float g = (h > 0.0 ? exp(-h / 55.0) : exp(h / 8.0)) * smoothstep(-8.0, 14.0, h);
-      float gBlue = exp(-pow((h - 2.0) / 16.0, 2.0));
-      vec3 fire = mix(vec3(1.0, 0.42, 0.10), vec3(1.0, 0.85, 0.55), 1.0 - smoothstep(0.0, alpha, theta));
-      rgb += fire * g * ringW * 0.9 + vec3(0.30, 0.52, 1.0) * gBlue * ringW * 0.9;
-    }
+    rgb += limbGlow(o, d, mu, camR);
     out_FragColor = vec4(rgb, base.a);
   }
 `;

@@ -27,6 +27,7 @@ import { addAtmosphereRim } from './atmosphereRim.js';
 import { createMapAdapter } from './cesiumAdapter.js';
 import { configureCesiumCartography } from './cesiumCartography.js';
 import { ESRI_DARK_TILES, ESRI_WORLD_IMAGERY_TILES } from '../config/endpoints.js';
+import { createCapture } from './capture.js';
 import { createRenderPacing } from './renderPacing.js';
 import { addPolarCaps } from './polarCaps.js';
 import { addOceanSurface } from './oceanSurface.js';
@@ -194,7 +195,9 @@ export async function initCesiumGlobe(ctx, containerEl, initialView) {
   const pacing = createRenderPacing(viewer, { maxHeight: 1440, minHeight: 1080 });
   viewer.scene.msaaSamples = 1; // Disabled per user request
   viewer.scene.postProcessStages.fxaa.enabled = false; // Disabled per user request
-  const adaptiveTiles = createAdaptiveTileDetail(viewer, () => pacing.idle);
+  const adaptiveTiles = createAdaptiveTileDetail(viewer, () => pacing.idle, () => pacing.held);
+
+  ctx.capture = createCapture(viewer, pacing);
 
   // Lighting & Sun
   viewer.clock.currentTime = Cesium.JulianDate.now();

@@ -331,7 +331,7 @@ const FRAGMENT = `
     float streakLen = r * (2.0 + 14.0 * near);
     float streak = exp(-(across * across) / (2.0 * streakW * streakW))
                  * exp(-below / streakLen)
-                 * step(0.0, -along + r * 0.3)
+                 * (1.0 - smoothstep(-r * 0.8, r * (1.8 + 2.0 * near), along))   // fades out upwards: a hard cut draws a line
                  * skyMask * near * 0.55;
 
     // Limb flare: the atmosphere lights up where the sun touches it.

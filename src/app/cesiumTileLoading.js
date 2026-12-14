@@ -38,7 +38,7 @@ const TARGET_FRAME_MS = 1000 / 50;
  *    GPU are not spent on tiles you are about to fly past; it refines smoothly once you slow down;
  *  - if frames take too long, detail drops further until the frame rate recovers.
  */
-export function createAdaptiveTileDetail(viewer, isIdle = () => false) {
+export function createAdaptiveTileDetail(viewer, isIdle = () => false, isHeld = () => false) {
   const scene = viewer.scene;
   const globe = scene.globe;
   const prevPos = new Cesium.Cartesian3();
@@ -49,6 +49,7 @@ export function createAdaptiveTileDetail(viewer, isIdle = () => false) {
   let sse = SSE_STILL;
 
   const remove = scene.postRender.addEventListener(() => {
+    if (isHeld()) return; // a picture is being saved, with its own detail setting
     const now = performance.now();
     const dt = Math.min(250, now - lastT);
     lastT = now;

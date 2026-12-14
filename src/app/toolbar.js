@@ -119,30 +119,52 @@ export function bindToolbar(ctx) {
     elements.btnMoonMarker.dataset.tip = on ? 'Stop pointing at the Moon' : 'Point out where the Moon is';
   });
 
-  // ---- picture and fullscreen ----
-  elements.btnCapture.addEventListener('click', () => {
-    const { map, viewer } = ctx;
-    if (!map || !viewer) return;
-    const scale = viewer.resolutionScale;
-    viewer.resolutionScale = Math.max(1.5, scale);
-    map.once('render', () => {
-      const canvas = map.getCanvas();
-      const copy = document.createElement('canvas');
-      copy.width = canvas.width;
-      copy.height = canvas.height;
-      copy.getContext('2d').drawImage(canvas, 0, 0); // right now: the browser clears the canvas after this frame
-      viewer.resolutionScale = scale;
-      copy.toBlob((blob) => {
-        if (!blob) return say('Could not save the picture');
-        const link = document.createElement('a');
-        link.download = `earth-twin-${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}.png`;
-        link.href = URL.createObjectURL(blob);
-        link.click();
-        window.setTimeout(() => URL.revokeObjectURL(link.href), 10000);
-        say('Picture saved to your downloads');
-      }, 'image/png');
-    });
+  // ---- picture ----
+  const PICTURE_SIZES = [
+    [0, 'Screen', 'What you see, saved at once.'],
+    [2560, '1440p', '2560 px on the long side. A couple of seconds.'],
+    [3840, '4K', '3840 px on the long side. Takes a few seconds.'],
+    [7680, '8K', '7680 px on the long side, for prints. Slower and heavy on the graphics card.']
+  ];
+  const pictureMenu = byId('picture-menu');
+  pictureMenu.innerHTML = PICTURE_SIZES.map(
+    ([size, name, text]) => `<button type="button" class="mode-item" role="menuitem" data-size="${size}"><span><strong>${name}</strong><small>${text}</small></span></button>`
+  ).join('') +
+    `<label class="mode-menu__row">
+      <span><strong>Sharper map</strong><small>For 1440p, 4K and 8K: load closer-range satellite photos. More detail, but colours can differ from the screen.</small></span>
+      <sl-switch id="sharp-map"></sl-switch>
+    </label>`;
+  const openPictures = (open) => {
+    pictureMenu.hidden = !open;
+    elements.btnCapture.setAttribute('aria-expanded', String(open));
+  };
+  elements.btnCapture.addEventListener('click', () => openPictures(pictureMenu.hidden));
+  document.addEventListener('pointerdown', (e) => {
+    if (!pictureMenu.hidden && !pictureMenu.contains(e.target) && !elements.btnCapture.contains(e.target)) openPictures(false);
   });
+  pictureMenu.addEventListener('click', async (e) => {
+    const item = e.target.closest('[data-size]');
+    if (!item || !ctx.capture) return;
+    openPictures(false);
+    const size = Number(item.dataset.size);
+    elements.btnCapture.disabled = true;
+    say(size ? 'Preparing a large picture. Hold still...' : 'Saving...', 45000);
+    try {
+      const { blob, width, height } = await ctx.capture(size, size > 0 && byId('sharp-map').checked);
+      const link = document.createElement('a');
+      link.download = `earth-twin-${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}-${width}x${height}.png`;
+      link.href = URL.createObjectURL(blob);
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+      say(`Saved ${width} x ${height} (${(blob.size / 1048576).toFixed(1)} MB) to your downloads`);
+    } catch (err) {
+      say(err.message.startsWith('The graphics') ? err.message : 'Could not save the picture');
+    } finally {
+      elements.btnCapture.disabled = false;
+    }
+  });
+
+  // ---- fullscreen ----
   const toggleFullscreen = () => {
     if (document.fullscreenElement) document.exitFullscreen();
     else document.documentElement.requestFullscreen().catch(() => say('Fullscreen is not allowed here'));
@@ -157,7 +179,10 @@ export function bindToolbar(ctx) {
   // ---- shortcuts ----
   window.addEventListener('keydown', (e) => {
     if (e.ctrlKey || e.metaKey || e.altKey || e.repeat || isTyping(e.target) || !ctx.map) return;
-    if (e.key === 'Escape') openMenu(false);
+    if (e.key === 'Escape') {
+      openMenu(false);
+      openPictures(false);
+    }
     else if (e.code === 'KeyN') faceNorth();
     else if (e.code === 'KeyT') toggleTilt();
     else if (e.code === 'KeyF') toggleFullscreen();

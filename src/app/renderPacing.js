@@ -24,6 +24,7 @@ export function createRenderPacing(viewer, { maxHeight = 1440, minHeight = 1080 
   let activeUntil = performance.now() + 4000;
   let lastDraw = 0;
   let idle = false;
+  let held = false;
   const lastView = new Cesium.Matrix4();
   const wake = () => {
     activeUntil = Math.max(activeUntil, performance.now() + IDLE_AFTER_MS);
@@ -44,7 +45,7 @@ export function createRenderPacing(viewer, { maxHeight = 1440, minHeight = 1080 
     if (Math.abs(viewer.resolutionScale - scale) > 0.01) viewer.resolutionScale = scale;
   };
   applyScale();
-  window.addEventListener('resize', applyScale);
+  window.addEventListener('resize', () => !held && applyScale());
 
   // Time on the graphics card, where the browser reports it; otherwise the time between frames (which can tell that
   // it is too slow, but not how much room is left).
@@ -55,7 +56,7 @@ export function createRenderPacing(viewer, { maxHeight = 1440, minHeight = 1080 
   let lastChange = performance.now() + 4000; // let loading settle first
   let lastDown = -Infinity;
   const judge = (now) => {
-    if (samples.length < 24) return;
+    if (held || samples.length < 24) return;
     const ms = samples.sort((a, b) => a - b)[samples.length >> 1];
     samples = [];
     const { min, max } = bounds();
@@ -70,11 +71,22 @@ export function createRenderPacing(viewer, { maxHeight = 1440, minHeight = 1080 
   };
 
   return {
+    get held() {
+      return held;
+    },
+    /** While held (saving a picture): every frame is drawn and the resolution is left to the caller. */
+    hold(on) {
+      held = on;
+      samples = [];
+      lastChange = performance.now() + 2000;
+      if (!on) wake();
+    },
     get idle() {
       return idle;
     },
     /** Call once per animation frame; false means leave the last picture on screen. */
     shouldDraw(now) {
+      if (held) return true;
       const moved = !Cesium.Matrix4.equalsEpsilon(scene.camera.viewMatrix, lastView, 1e-9, 1e-3);
       if (moved) {
         Cesium.Matrix4.clone(scene.camera.viewMatrix, lastView);
@@ -89,7 +101,7 @@ export function createRenderPacing(viewer, { maxHeight = 1440, minHeight = 1080 
       return true;
     },
     beginDraw() {
-      if (!ext || query) return;
+      if (!ext || query || held) return;
       query = gl.createQuery();
       gl.beginQuery(ext.TIME_ELAPSED_EXT, query);
       timing = true;
@@ -107,7 +119,6 @@ export function createRenderPacing(viewer, { maxHeight = 1440, minHeight = 1080 
     },
     destroy() {
       events.forEach((e) => window.removeEventListener(e, wake, { capture: true }));
-      window.removeEventListener('resize', applyScale);
       if (query) gl.deleteQuery(query);
     }
   };
