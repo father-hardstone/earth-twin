@@ -40,6 +40,7 @@ export function addSunCameraLensEffect(viewer, lensTime0, onRaysVisibilityChange
     const sunWC = scene.context.uniformState.sunPositionWC;
     sunOcclusion = sunAtmosphereVisibility(scene, sunWC);
     if (scene.sun) scene.sun.show = sunOcclusion > 0.5;
+    sunOcclusion *= scene.sunCloudTransmit ?? 1;
   });
 
   const sunScreenScratch = new Cesium.Cartesian2();

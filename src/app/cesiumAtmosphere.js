@@ -32,26 +32,6 @@ export function configureAtmosphere(viewer, settings) {
   scene.fog.screenSpaceErrorFactor = 2.0;
 }
 
-export function updateSkyboxFade(viewer, state) {
-  const { 
-    skyboxFade, 
-    skyboxFadeBoxes, 
-    skyboxFadeIndex, 
-    SKYBOX_FADE_LEVELS 
-  } = state;
-
-  if (!skyboxFadeBoxes) return skyboxFadeIndex;
-
-  const index = Math.max(0, Math.min(SKYBOX_FADE_LEVELS, Math.round(skyboxFade * SKYBOX_FADE_LEVELS)));
-  if (index === skyboxFadeIndex) return index;
-
-  const targetSkyBox = skyboxFadeBoxes[index];
-  if (targetSkyBox) {
-    viewer.scene.skyBox = targetSkyBox;
-  }
-  return index;
-}
-
 // The thick, hazy atmosphere that looks good from orbit turns the whole sky orange when you stand
 // inside it (the long path scatters the blue away), and its strong forward-scatter haze makes a
 // hard-edged yellow blob with a green fringe around the Sun. Blend to a thinner, clearer, less

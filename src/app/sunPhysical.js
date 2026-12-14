@@ -207,7 +207,7 @@ function compute(scene, state) {
   state.up.y = upy;
   state.params.x = hApp * uvPerRad;
   state.params.y = squash;
-  state.params.z = setVis * onScreen * Math.min(1, facing * 1.15);
+  state.params.z = setVis * onScreen * Math.min(1, facing * 1.15) * (scene.sunCloudTransmit ?? 1);
   state.params.w = uvPerRad;
   state.look.x = redness;
   state.look.y = dimming;

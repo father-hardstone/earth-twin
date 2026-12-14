@@ -15,15 +15,14 @@ import { locateMoon, showEarthWithMoon } from './cesiumMoonView.js';
 import { createMoonMarker } from './moonMarker.js';
 import { loadTerrain, updateTerrainExaggeration } from './cesiumAssets.js';
 import { createHybridBuildings } from './buildingsHybrid.js';
-import { configureAtmosphere, createAltitudeAtmosphere, updateSkyboxFade } from './cesiumAtmosphere.js';
+import { configureAtmosphere, createAltitudeAtmosphere } from './cesiumAtmosphere.js';
 import { configureInteraction, syncCameraToState } from './cesiumInteraction.js';
 import { createSurfaceControls } from './cesiumSurfaceControls.js';
 import { landOnSurface, flyToSunEvent } from './cesiumSurfaceNav.js';
 import { createEsriNoDataPolicy, createAdaptiveTileDetail } from './cesiumTileLoading.js';
-import { createSkyBox, buildSkyboxFadeSources } from './cesiumSkybox.js';
+import { createSkyBox } from './cesiumSkybox.js';
 import { createScaledMoon } from './cesiumMoon.js';
 import { addAtmosphereRim } from './atmosphereRim.js';
-import { addHybridCloudLayers } from './cloudsHybrid.js';
 import { createMapAdapter } from './cesiumAdapter.js';
 import { configureCesiumCartography } from './cesiumCartography.js';
 import { ESRI_WORLD_IMAGERY_TILES } from '../config/endpoints.js';
@@ -31,12 +30,12 @@ import { addPolarCaps } from './polarCaps.js';
 import { addOceanSurface } from './oceanSurface.js';
 
 // Import skybox images to let Vite handle the paths/loading
-import skyPX from '../assets/images/skybox_1/px.jpg';
-import skyNX from '../assets/images/skybox_1/nx.jpg';
-import skyPY from '../assets/images/skybox_1/py.jpg';
-import skyNY from '../assets/images/skybox_1/ny.jpg';
-import skyPZ from '../assets/images/skybox_1/pz.jpg';
-import skyNZ from '../assets/images/skybox_1/nz.jpg';
+import skyPX from '../assets/images/skybox_1/web/px.webp';
+import skyNX from '../assets/images/skybox_1/web/nx.webp';
+import skyPY from '../assets/images/skybox_1/web/py.webp';
+import skyNY from '../assets/images/skybox_1/web/ny.webp';
+import skyPZ from '../assets/images/skybox_1/web/pz.webp';
+import skyNZ from '../assets/images/skybox_1/web/nz.webp';
 
 import starmap4 from '../assets/images/starmap_4.png';
 import viewSettings from '../config/viewSettings.json';
@@ -62,7 +61,6 @@ const ATMOSPHERE_HUE_SHIFT = Number.isFinite(viewSettings?.atmosphereHueShift)
 const ATMOSPHERE_THICKNESS_SCALE = Number.isFinite(viewSettings?.atmosphereThicknessScale)
   ? Math.max(0.2, viewSettings.atmosphereThicknessScale)
   : 1.4;
-const SKYBOX_FADE_LEVELS = 24;
 const SKYBOX_FADE_OUT_SPEED = 2.4;
 const SKYBOX_FADE_IN_SPEED = 1.35;
 const SKYBOX_BRIGHT_HOLD_MS = 120;
@@ -194,18 +192,6 @@ export async function initCesiumGlobe(ctx, containerEl, initialView) {
   // atmosphere rim can occlude the Moon and other scene geometry.
   addAtmosphereRim(viewer, { offset: 0.002 });
 
-  // Hybrid clouds: satellite 2D shell at distance, local 3D volumetrics up close.
-  viewer._cloudLoadPromise = addHybridCloudLayers(viewer, { visible: !!ctx.state.cloudsEnabled })
-    .then((cloudLayers) => {
-      viewer._cloudLayers = cloudLayers;
-      return cloudLayers;
-    })
-    .catch((e) => {
-      console.warn('Could not add hybrid cloud layers at startup:', e);
-      viewer._cloudLayers = null;
-      throw e;
-    });
-
   const moonTextureUrl = viewer.scene.moon?.textureUrl;
   // Disable Cesium's built-in moon; we render a custom scaled primitive instead.
   if (viewer.scene.moon) {
@@ -258,35 +244,15 @@ export async function initCesiumGlobe(ctx, containerEl, initialView) {
   viewer.scene.skyBox = createSkyBox(SKYBOX_SOURCES_NORMAL);
   viewer.scene.skyBox.show = true;
 
-  let skyboxFadeSources = null;
-  let skyboxFadeBoxes = null;
+  // Star brightness is a single number the atmosphere stage multiplies the sky by (0.1 = washed out, 1 = full).
+  let scattering = null;
   let skyboxFade = 1.0;
   let skyboxFadeTarget = 1.0;
-  let skyboxFadeIndex = SKYBOX_FADE_LEVELS;
   let raysVisible = false;
   let lastRaysVisibleAt = 0;
   const applySkyboxState = () => {
-    skyboxFadeIndex = updateSkyboxFade(viewer, {
-      skyboxFade,
-      skyboxFadeBoxes,
-      skyboxFadeIndex,
-      SKYBOX_FADE_LEVELS
-    });
+    scattering?.setStarBrightness(SKYBOX_DARKNESS_BRIGHTNESS + (1 - SKYBOX_DARKNESS_BRIGHTNESS) * skyboxFade);
   };
-
-  buildSkyboxFadeSources(SKYBOX_SOURCES_NORMAL, SKYBOX_FADE_LEVELS, SKYBOX_DARKNESS_BRIGHTNESS)
-    .then((sources) => {
-      skyboxFadeSources = sources;
-      skyboxFadeBoxes = sources.map((item) => createSkyBox(item));
-      applySkyboxState();
-    })
-    .catch(() => {
-      skyboxFadeSources = [SKYBOX_SOURCES_NORMAL];
-      skyboxFadeBoxes = [createSkyBox(SKYBOX_SOURCES_NORMAL)];
-      skyboxFade = 1.0;
-      skyboxFadeIndex = -1; // Force first apply
-      applySkyboxState();
-    });
 
   // --- Alternative: High-Resolution Equirectangular Starfield (starmap_4) ---
   /*
@@ -308,7 +274,9 @@ export async function initCesiumGlobe(ctx, containerEl, initialView) {
     };
     // Our own sun-aware scattering atmosphere (must run before the sun stage so the Sun's glare
     // is drawn on top of the sky).
-    const scattering = addScatteringAtmosphere(viewer, {});
+    scattering = addScatteringAtmosphere(viewer, { clouds: !!ctx.state.cloudsEnabled });
+    // Clouds live inside this stage; the Clouds switch just fades them in and out.
+    viewer._cloudLayers = { setVisible: (on) => scattering.setClouds(on) };
     // 'both' (default): refracted, glaring physical sun + a camera lens layer (spikes, ghosts).
     // 'physical': eye view only. 'lens': the legacy lens-flare-only look.
     const sunMode = viewSettings?.sunMode;

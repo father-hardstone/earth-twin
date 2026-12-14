@@ -44,7 +44,7 @@ export function createAppState(): AppState {
     terrainExaggeration: 1.15,
     labelsVisible: false,
     autoSpin: false,
-    cloudsEnabled: false,
+    cloudsEnabled: true,
     cloudsAnimating: true,
     cloudsOpacity: 0.95,
     cloudsTimer: null,
