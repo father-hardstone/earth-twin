@@ -161,14 +161,33 @@ export function applyWheelZoom(viewer, wheelDelta, exact = false) {
   const newRange = clampViewRange(range / factor);
   if (Math.abs(newRange - range) < (exact ? range * 1e-6 : 0.25)) return false;
 
+  // Heading/pitch must be read in the frame of the point we orbit, not at the camera: lookAt takes them
+  // there, and over long distances the two frames differ, which made the tilt jump while zooming out.
+  let heading = cam.heading;
+  let pitch = cam.pitch;
+  try {
+    const target = Cesium.Cartesian3.fromDegrees(center.lng, center.lat);
+    const inv = Cesium.Matrix4.inverseTransformation(
+      Cesium.Transforms.eastNorthUpToFixedFrame(target),
+      new Cesium.Matrix4()
+    );
+    const d = Cesium.Matrix4.multiplyByPointAsVector(inv, cam.directionWC, new Cesium.Cartesian3());
+    const len = Cesium.Cartesian3.magnitude(d);
+    if (len > 0.5 && Number.isFinite(len)) {
+      pitch = Math.asin(clamp(d.z / len, -1, 1));
+      // Straight down, the heading has no meaning (the horizontal part is rounding noise): keep the camera's own.
+      if (Math.hypot(d.x, d.y) / len > 0.02) heading = Math.atan2(d.x, d.y);
+    }
+  } catch (e) {}
+
   flyCameraView(
     viewer,
     {
       lng: center.lng,
       lat: center.lat,
       range: newRange,
-      heading: cam.heading,
-      pitch: cam.pitch
+      heading,
+      pitch
     },
     0
   );
