@@ -12,6 +12,8 @@ export type AppState = {
   labelsVisible: boolean;
   autoSpin: boolean;
   cloudsEnabled: boolean;
+  treesEnabled: boolean;
+  auroraEnabled: boolean;
   cloudsAnimating: boolean;
   cloudsOpacity: number;
   cloudsTimer: number | null;
@@ -38,12 +40,14 @@ export function createAppState(): AppState {
     lighting: 'day',
     realtimeLightingEnabled: true,
     terrainEnabled: true,
-    buildingsEnabled: false,
-    waterMaskEnabled: false,
+    buildingsEnabled: true,
+    waterMaskEnabled: true,
     terrainExaggeration: 1.15,
     labelsVisible: false,
     autoSpin: false,
     cloudsEnabled: true,
+    treesEnabled: true,
+    auroraEnabled: true,
     cloudsAnimating: true,
     cloudsOpacity: 0.95,
     cloudsTimer: null,

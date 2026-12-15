@@ -1,4 +1,5 @@
 import * as Cesium from 'cesium';
+import { isAwayFromEarth } from './anchor.js';
 
 /**
  * Surface navigation: when the camera is close to the planet, you are "on" it. W/A/S/D (or arrow
@@ -80,8 +81,16 @@ export function createSurfaceControls(viewer, opts = {}) {
   let mouseY = 0;
   let mouseOver = false;
   const canvas = scene.canvas;
+  // The canvas's place on the page, kept up to date rather than measured on every mouse move (measuring forces the
+  // browser to lay the page out again).
+  let r = canvas.getBoundingClientRect();
+  const measure = () => {
+    r = canvas.getBoundingClientRect();
+  };
+  const placeWatch = new ResizeObserver(measure);
+  placeWatch.observe(canvas);
+  window.addEventListener('scroll', measure, { passive: true, capture: true });
   const onMouseMove = (e) => {
-    const r = canvas.getBoundingClientRect();
     mouseOver = e.target === canvas; // over UI overlays: no steering
     mouseX = ((e.clientX - r.left) / r.width - 0.5) * 2;
     mouseY = ((e.clientY - r.top) / r.height - 0.5) * 2;
@@ -225,6 +234,7 @@ export function createSurfaceControls(viewer, opts = {}) {
 
   let warned = false;
   const removeListener = scene.preRender.addEventListener(() => {
+    if (isAwayFromEarth()) return; // the Moon and the Sun have their own (anchor.js)
     try {
       step();
     } catch (e) {

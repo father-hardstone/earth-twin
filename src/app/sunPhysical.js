@@ -28,7 +28,10 @@ function meltGain(altitudeM) {
     (Math.log(MELT_FAR_ALT_M) - Math.log(MELT_NEAR_ALT_M))));
   return 1 + (MELT_MAX_GAIN - 1) * t;
 }
-const MAX_VIEW_ANGLE_SLACK = 0.4; // how far off-screen (uv) the sun may be and still glare
+// How far off-screen (uv) the Sun may be and still light the sky around it. The glow is the air's, not the picture's:
+// it must not switch off just because you tilt the view away from the Sun.
+const MAX_VIEW_ANGLE_SLACK = 2.5;
+const LENS_SLACK = 0.4; // the disc, rays and lens marks belong to the picture
 
 const scratch = {
   sunDir: new Cesium.Cartesian3(),
@@ -56,6 +59,7 @@ function emptyState() {
     look: new Cesium.Cartesian4(0, 1, 0, 0),
     // planet limb circle in uv space: x,y centre, z radius (height units), w: valid flag
     planet: new Cesium.Cartesian4(0, 0, 0, 0),
+    onScreen: 0, // 0..1: disc and lens effects
     sunset: 0, // 0..1: how deep into the sunset palette the sky is (sun within ~10 deg of horizon)
     visible: false
   };
@@ -195,19 +199,33 @@ function compute(scene, state) {
   // Limb effects only matter when the sun is within a few degrees of the limb.
   const limbProximity = 1 - smoothstep(0.0, 0.06 * gain, hApp);
 
-  const edge = (v) => smoothstep(-slack, -0.05, v) * smoothstep(1 + slack, 1 + 0.05, v);
-  const onScreen = edge(nx) * edge(ny);
+  const edge = (v, k) => smoothstep(-k, -0.05, v) * smoothstep(1 + k, 1 + 0.05, v);
+  const onScreen = edge(nx, LENS_SLACK) * edge(ny, LENS_SLACK);
+  const inReach = edge(nx, slack) * edge(ny, slack);
 
-  // Draw the sun at its APPARENT position: raised along 'up' by the refraction lift.
-  const liftUv = lift * uvPerRad;
-  const aspect = w / h;
-  state.sunUv.x = nx + (upx / aspect) * liftUv;
-  state.sunUv.y = ny + upy * liftUv;
+  // Draw the sun at its APPARENT position: raised away from the planet by the refraction lift. The direction is turned
+  // in 3D and then projected; adding the lift on screen is wrong away from the middle and left the Sun floating.
+  state.sunUv.x = nx;
+  state.sunUv.y = ny;
+  if (perpLen > 1e-6 && lift > 1e-7) {
+    const seen = Cesium.Cartesian3.multiplyByScalar(toSun, Math.cos(lift), scratch.probe);
+    Cesium.Cartesian3.add(seen, Cesium.Cartesian3.multiplyByScalar(nadirPerp, Math.sin(lift), new Cesium.Cartesian3()), seen);
+    Cesium.Cartesian3.multiplyByScalar(seen, 1e9, seen);
+    Cesium.Cartesian3.add(camPos, seen, seen);
+    const p2 = Cesium.SceneTransforms.worldToDrawingBufferCoordinates(scene, seen, scratch.p1);
+    if (Cesium.defined(p2)) {
+      state.sunUv.x = p2.x / w;
+      state.sunUv.y = 1.0 - p2.y / h;
+    }
+  }
   state.up.x = upx;
   state.up.y = upy;
   state.params.x = hApp * uvPerRad;
   state.params.y = squash;
-  state.params.z = setVis * onScreen * Math.min(1, facing * 1.15) * (scene.sunCloudTransmit ?? 1);
+  // Near the Sun its own body (sunBody.js) is what you see: the glare, made for seeing it from 150 million km, fades.
+  const nearSun = smoothstep(8e10, 1.2e11, toSunLen); // the same range sunBody.js fades in over
+  state.params.z = setVis * inReach * Math.min(1, facing * 1.15) * (scene.sunCloudTransmit ?? 1) * nearSun;
+  state.onScreen = onScreen;
   state.params.w = uvPerRad;
   state.look.x = redness;
   state.look.y = dimming;
@@ -235,14 +253,10 @@ const FRAGMENT = `
   uniform float u_lens;       // 0 = pure eye view, 1 = full camera lens artifacts
   uniform float u_time;
   uniform float u_heading;
+  uniform float u_onScreen;   // the disc, rays and lens marks fade as the Sun leaves the picture
   in vec2 v_textureCoordinates;
 
-  // Star spike pow(|cos(k a + ph)|, n), averaged over one pixel that spans 'px' radians around the Sun. Close to the
-  // Sun a spike is far thinner than a pixel; drawn unaveraged it breaks up into dots at lower resolutions.
-  float spike(float a, float k, float ph, float n, float px) {
-    float w = 1.0 + n * k * k * px * px;
-    return pow(abs(cos(k * a + ph)), n / w) / sqrt(w);
-  }
+  const float PI6 = 0.52359878; // 30 degrees between the main rays
 
   // Smooth outlines against the sky (planet edge, mountain ridges): a pixel is either ground or sky, which makes
   // stair-steps, so blend the pixels right at the border. Everything else is left untouched and sharp.
@@ -266,6 +280,59 @@ const FRAGMENT = `
       }
     }
     return sum / ws;
+  }
+
+  // Share of the Sun's disc with open sky behind it: hills, buildings, trees and the planet itself hide it, partly or
+  // wholly, wherever they really are in the picture.
+  float sunOpen(float rUv) {
+    vec2 size = vec2(textureSize(depthTexture, 0));
+    float rpx = max(rUv * size.y, 1.5);
+    float open = 0.0;
+    float n = 0.0;
+    for (int i = 0; i < 16; i++) {
+      float a = float(i) * 2.3999632;
+      vec2 p = u_sunUv + vec2(cos(a), sin(a)) * sqrt((float(i) + 0.5) / 16.0) * rpx / size;
+      if (p.x < 0.0 || p.y < 0.0 || p.x > 1.0 || p.y > 1.0) continue;
+      open += texture(depthTexture, p).r > 0.99999 ? 1.0 : 0.0;
+      n += 1.0;
+    }
+    return n > 0.0 ? open / n : 1.0;
+  }
+
+  float hash(float n) { return fract(sin(n * 91.345) * 47453.5453); }
+  float ringNoise(float t, float n) { // smooth noise around a circle, t in turns, n cells
+    float x = fract(t) * n;
+    float i = floor(x);
+    float f = fract(x);
+    return mix(hash(mod(i, n) + n), hash(mod(i + 1.0, n) + n), f * f * (3.0 - 2.0 * f));
+  }
+
+  // Star rays: like a real lens's diffraction spikes they are hair-thin lines of nearly constant width that taper off,
+  // none quite as long or bright as the next, with red reaching a little further than blue, over a haze of very fine
+  // uneven streaks.
+  vec3 starRays(vec2 d, float th) {
+    float dist = length(d);
+    float px = 1.0 / float(textureSize(colorTexture, 0).y);
+    float width = max(px * 0.9, 0.00045) + dist * 0.0016;
+    vec3 sum = vec3(0.0);
+    for (int set = 0; set < 2; set++) {
+      float off = set == 0 ? 0.0 : PI6 * 0.5;
+      float k = floor((th - off) / PI6 + 0.5);
+      float id = mod(k, 12.0) + float(set) * 12.0;
+      float across = dist * sin(th - off - k * PI6);
+      float line = exp(-across * across / (width * width));
+      float len = (set == 0 ? 0.085 : 0.04) * (0.65 + 0.8 * hash(id + 3.0));
+      float power = (set == 0 ? 1.15 : 0.45) * (0.6 + 0.7 * hash(id + 7.0));
+      vec3 fall = exp(-vec3(dist) / (len * vec3(1.12, 1.0, 0.86)));
+      sum += line * power * fall;
+    }
+    float turn = th / (2.0 * 3.14159265);
+    // Each streak must stay wider than a pixel, or it crawls as the view turns: near the Sun the finest ones are left out.
+    float around = 6.28318531 * dist / px; // pixels round the circle at this distance
+    float fine = pow(ringNoise(turn, 173.0), 5.0) * 0.8 * smoothstep(1.0, 2.5, around / 173.0)
+               + pow(ringNoise(turn + 0.37, 61.0), 4.0) * 0.5;
+    sum += vec3(fine * exp(-dist / 0.045) * 0.55);
+    return sum * smoothstep(0.004, 0.02, dist);
   }
 
   void main() {
@@ -309,6 +376,8 @@ const FRAGMENT = `
       arc = across;
     }
     float skyMask = smoothstep(-r * 0.25, r * 0.25, sd);
+    float open = sunOpen(r);
+    float pixelSky = texture(depthTexture, uv).r > 0.99999 ? 1.0 : 0.0;
 
     // Colour: white-yellow on top, shifting to orange-red towards the horizon.
     // Inside the atmosphere the Sun reads warm (the blue is scattered out of its light); in space it
@@ -319,11 +388,14 @@ const FRAGMENT = `
     float lowSide = smoothstep(r * 0.6, -r * 1.6, along);          // 1 below the disc
     float tintAmt = clamp(red * (0.55 + 0.45 * lowSide), 0.0, 1.0);
     vec3 col = mix(white, mix(orange, deepRed, red * lowSide), tintAmt);
+    // Low in the sky, seen through hundreds of km of air: the whole disc is orange and dim enough to look at.
+    float lowSun = u_look.z * u_atmo;
+    col = mix(col, vec3(1.0, 0.52, 0.2), lowSun * 0.75);
 
     // Disc: ellipse squashed along 'up' by refraction.
     float e = length(vec2(across, along / squash));
     float disc = smoothstep(r * 1.25, r * 0.2, e);
-    float discMask = disc * skyMask;
+    float discMask = disc * skyMask * pixelSky * u_onScreen;
 
     // Melt: orange streak running from the squashed disc down into the horizon.
     float below = max(0.0, -along);
@@ -368,14 +440,25 @@ const FRAGMENT = `
     vec3 ovalCol = mix(vec3(1.0, 0.50, 0.15), vec3(0.95, 0.25, 0.06), 0.5);
 
     vec3 add = vec3(0.0);
-    add += ovalCol * oval * meltAmt * 1.5;
-    add += col * discMask * 9.0 * dim * mix(1.0, 0.35, meltAmt);                 // blinding disc (HDR)
-    add += col * streak * 2.2 * dim;
-    add += mix(vec3(1.0, 0.85, 0.6), orange, near) * limbFlare * 1.6;
-    add += mix(vec3(1.0), col, clamp(0.35 + 0.5 * sunT + 0.3 * meltAmt, 0.0, 1.0)) * core * 3.0 * (0.6 + 0.4 * dim) * mix(1.0, 0.4, meltAmt);
-    add += mix(vec3(1.0, 1.0, 0.98), col, clamp(0.5 + 0.4 * u_atmo + 0.3 * sunT, 0.0, 1.0)) * innerGlow * 1.2;
-    add += mix(vec3(1.0, 0.92, 0.8), col, 0.5 + 0.45 * u_atmo) * halo * 0.3;
+    // Hidden parts give no disc and no hot core; the wide glow is light scattered in the air in front, so some stays.
+    float seenCore = open;
+    float seenGlow = mix(0.3, 1.0, open);
+    add += ovalCol * oval * meltAmt * 1.5 * seenCore * pixelSky;
+    add += col * discMask * 9.0 * dim * mix(1.0, 0.16, meltAmt);                 // blinding disc (HDR)
+    add += col * streak * 2.2 * dim * seenCore * pixelSky;
+    add += mix(vec3(1.0, 0.85, 0.6), orange, near) * limbFlare * 1.6 * seenGlow;
+    add += mix(vec3(1.0), col, clamp(0.35 + 0.5 * sunT + 0.3 * meltAmt, 0.0, 1.0)) * core * 3.0 * (0.6 + 0.4 * dim) * mix(1.0, 0.3, meltAmt) * seenCore;
+    add += mix(vec3(1.0, 1.0, 0.98), col, clamp(0.5 + 0.4 * u_atmo + 0.3 * sunT, 0.0, 1.0)) * innerGlow * 1.2 * mix(0.15, 1.0, open);
+    add += mix(vec3(1.0, 0.92, 0.8), col, 0.5 + 0.45 * u_atmo) * halo * 0.3 * seenGlow;
     add *= vis;
+
+    // Rising from behind the planet, seen from space: even a sliver is dazzling, and its light spills along the limb.
+    float rising = u_look.z * (1.0 - u_atmo);
+    float sliver = sqrt(clamp(vis, 0.0, 1.0));
+    float hug = exp(-abs(sd) / 0.006);
+    add += rising * sliver * (vec3(1.0, 0.62, 0.30) * exp(-(arc * arc) / (2.0 * 0.035 * 0.035)) * hug * 1.5
+                            + vec3(1.0, 0.45, 0.16) * exp(-(arc * arc) / (2.0 * 0.11 * 0.11)) * hug * 0.55);
+    add += rising * (sliver - vis) * (vec3(1.0, 0.86, 0.66) * (core * 2.0 + innerGlow * 0.8) + vec3(1.0, 0.7, 0.45) * halo * 0.2);
 
     // ---- Camera lens layer (spikes, ghosts, ring, chromatic fringe) ----
     vec3 rgbIn = base.rgb;
@@ -389,19 +472,13 @@ const FRAGMENT = `
     rgbIn = mix(rgbIn, rgbIn * vec3(0.62, 0.70, 1.30), sunT * smoothstep(0.06, 0.45, sd) * 0.95 * u_paint);
     if (u_lens > 0.001) {
       float above = smoothstep(-r, r * 3.0, hApp);          // artifacts fade as the sun sets
-      float lv = vis * u_lens * (0.35 + 0.65 * above);
+      float lv = vis * u_onScreen * u_lens * (0.35 + 0.65 * above) * sqrt(open) * mix(1.0, 0.45, lowSun); // a sliver still makes rays
       float headingSpin = u_heading * 0.9;
       float microSpin = (u_sunUv.x * 12.0 + u_sunUv.y * 8.0) * 0.08;
       float th = atan(d.y, d.x) + headingSpin + microSpin;
-      float distEff = dist * 22.0;
-      float px = 0.6 / (float(textureSize(colorTexture, 0).y) * max(dist, 1e-4));
-      float rMain = spike(th, 6.0, 0.0, 80.0, px);
-      float rFine = spike(th, 24.0, 0.0, 120.0, px) * 0.35;
-      float rAlt = spike(th, 3.0, 0.7, 40.0, px) * 0.25;
-      float rays = rMain + rFine + rAlt;
       vec3 rayColor = mix(vec3(1.0, 0.95, 0.8), vec3(0.8, 0.9, 1.0), sin(th * 3.0) * 0.5 + 0.5);
       rayColor = mix(rayColor, col, red * 0.6);
-      add += rayColor * rays * exp(-distEff) * lv * 0.9 * dim;
+      add += rayColor * starRays(d, th) * lv * dim;
 
       vec2 flareVec = vec2(0.5) - u_sunUv;
       for (int i = 1; i <= 6; i++) {
@@ -483,7 +560,8 @@ export function addPhysicalSun(viewer, onVisibilityChange, opts = {}) {
       },
       u_lens: () => lensStrength,
       u_time: () => performance.now() / 1000 - t0,
-      u_heading: () => scene.camera.heading || 0.0
+      u_heading: () => scene.camera.heading || 0.0,
+      u_onScreen: () => compute(scene, state).onScreen
     },
     fragmentShader: FRAGMENT
   });

@@ -342,6 +342,12 @@ const FRAGMENT = `
   ${SUN_DEPTH_GLSL}
   uniform sampler2D u_airTex;   // half-resolution light scattered by the air
   uniform float u_stars;      // brightness of the star background
+  uniform vec4 u_moonDisc;    // the Moon on screen: xy centre (uv), z radius (uv height), w 1 if there
+  float inMoon(vec2 uv) {
+    if (u_moonDisc.w < 0.5) return 0.0;
+    vec2 d = (uv - u_moonDisc.xy) * vec2(czm_viewport.z / czm_viewport.w, 1.0);
+    return 1.0 - smoothstep(u_moonDisc.z * 0.98, u_moonDisc.z * 1.04, length(d));
+  }
   uniform sampler2D u_lights; // city lights, equirectangular (u: lon, v: north to south), 1 channel
   uniform sampler2D u_cloudTex; // half-resolution clouds, blended over frames
   ${CLOUD_GLSL}
@@ -372,6 +378,45 @@ const FRAGMENT = `
     // Noise under one colour step, so the faint outer fade does not show as bands.
     float grain = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5;
     return max(glow + grain / 255.0 * step(0.002, glow.r), 0.0);
+  }
+
+  // City lights map, about 10 km per pixel. Stretched over more than a screen pixel each, plain filtering shows its
+  // squares and diamonds, so read it then through a smooth (cubic B-spline) curve: four filtered taps.
+  float cityLights(vec2 uv, float pixelKm) {
+    vec2 size = vec2(textureSize(u_lights, 0));
+    if (pixelKm > 2.0 * PI * R / size.x) return texture(u_lights, uv).r; // far away: the mipmaps do it
+    vec2 at = uv * size - 0.5;
+    vec2 i = floor(at);
+    vec2 f = at - i;
+    vec2 f2 = f * f;
+    vec2 f3 = f2 * f;
+    vec2 w0 = (1.0 - 3.0 * f + 3.0 * f2 - f3) / 6.0;
+    vec2 w1 = (4.0 - 6.0 * f2 + 3.0 * f3) / 6.0;
+    vec2 w3 = f3 / 6.0;
+    vec2 w2 = 1.0 - w0 - w1 - w3;
+    vec2 g0 = w0 + w1;
+    vec2 g1 = w2 + w3;
+    vec2 a = (i - 0.5 + w1 / g0) / size;
+    vec2 b = (i + 1.5 + w3 / g1) / size;
+    return g0.y * (g0.x * textureLod(u_lights, vec2(a.x, a.y), 0.0).r + g1.x * textureLod(u_lights, vec2(b.x, a.y), 0.0).r)
+         + g1.y * (g0.x * textureLod(u_lights, vec2(a.x, b.y), 0.0).r + g1.x * textureLod(u_lights, vec2(b.x, b.y), 0.0).r);
+  }
+
+  float cityHash(vec3 cell) { // integer hash: no repeating pattern, even thousands of cells from the origin
+    uvec3 q = uvec3(ivec3(cell) + 8192) * uvec3(1597334673u, 3812015801u, 2798796415u);
+    return float((q.x ^ q.y ^ q.z) * 1597334673u) / 4294967295.0;
+  }
+
+  // Grain a few km across, fixed to the ground, so an enlarged patch of light reads as many lamps and not as one blur.
+  float cityGrain(vec3 km) {
+    vec3 i = floor(km);
+    vec3 f = fract(km);
+    f = f * f * (3.0 - 2.0 * f);
+    float near = mix(mix(cityHash(i), cityHash(i + vec3(1, 0, 0)), f.x),
+                     mix(cityHash(i + vec3(0, 1, 0)), cityHash(i + vec3(1, 1, 0)), f.x), f.y);
+    float far = mix(mix(cityHash(i + vec3(0, 0, 1)), cityHash(i + vec3(1, 0, 1)), f.x),
+                    mix(cityHash(i + vec3(0, 1, 1)), cityHash(i + vec3(1, 1, 1)), f.x), f.y);
+    return mix(near, far, f.z);
   }
 
   // Optical depths along the view ray. Smooth, so a few steps do (dense at both ends, like the glow's).
@@ -419,6 +464,8 @@ const FRAGMENT = `
     vec2 uv = v_textureCoordinates;
     vec4 base = texture(colorTexture, uv);
     if (length(u_sunDir) < 0.5) { out_FragColor = base; return; }
+    // Nearer to the Moon than to the Earth, the Moon's disc is in front: none of the Earth's air or glow over it.
+    if (u_moonDisc.w > 1.5 && texture(depthTexture, uv).r < 0.99999 && inMoon(uv) > 0.5) { out_FragColor = base; return; }
 
     vec3 o, d, sun;
     vec2 tg;
@@ -431,7 +478,7 @@ const FRAGMENT = `
     float t0 = span.x;
     float t1 = span.y;
     if (t1 <= t0) {   // outside the air: sky (with the outer fade of the glow), or something beyond it
-      vec3 sky = base.rgb * (hit ? 1.0 : u_stars);
+      vec3 sky = base.rgb * (hit ? 1.0 : mix(u_stars, 1.0, inMoon(uv)));
       if (!hit) sky += limbGlow(o, d, dot(d, sun), camR);
       out_FragColor = vec4(sky, base.a);
       return;
@@ -483,7 +530,16 @@ const FRAGMENT = `
         vec3 g = vec3(hp.xy, hp.z / ${Z_SCALE.toFixed(9)});
         float lat = atan(g.z, length(g.xy) * 0.99330562);
         float lon = atan(g.y, g.x);
-        float L = texture(u_lights, vec2(lon / (2.0 * PI) + 0.5, 0.5 - lat / PI)).r;
+        float pixelKm = t1 * pixAng;
+        float L = cityLights(vec2(lon / (2.0 * PI) + 0.5, 0.5 - lat / PI), pixelKm);
+        float grainW = 1.0 - smoothstep(1.2, 3.5, pixelKm); // only where a pixel is smaller than the grain
+        if (grainW > 0.0 && L > 0.004) {
+          // Three sizes, each turned differently, so the noise's own grid never lines up into squares.
+          const mat3 TURN = mat3(0.36, 0.48, -0.8, -0.8, 0.6, 0.0, 0.48, 0.64, 0.6);
+          vec3 q = TURN * g;
+          float grain = cityGrain(q / 3.0) * 0.45 + cityGrain(TURN * q / 5.3 + 19.0) * 0.35 + cityGrain(TURN * (TURN * q) / 11.0 + 7.0) * 0.2;
+          L *= mix(1.0, smoothstep(0.25, 0.78, grain) * 1.9, grainW * 0.6);
+        }
         float night = 1.0 - smoothstep(-0.14, 0.0, dot(normalize(hp), sun));
         // ...and gone again from very far: at geostationary distance (~36,000 km) they are still faintly
         // visible, and by 100,000 km (the farthest the camera goes; the Moon is 384,000 km) the night side is plain dark.
@@ -507,7 +563,11 @@ const FRAGMENT = `
     float adapt = 1.0 + 1.5 * (1.0 - smoothstep(0.0, 0.35, elev)) * smoothstep(-0.15, 0.0, elev + 0.12);
     vec3 add = 1.0 - exp(-inS * u_exposure * adapt);
     // Stars drown in a bright sky.
-    if (!hit) col *= u_stars * exp(-12.0 * dot(add, vec3(0.333)));
+    // ...and inside the air they only come out once the Sun is well down (about 1 to 9 degrees below), whichever way
+    // you look.
+    float starsOut = mix(1.0, smoothstep(-0.02, -0.15, elev), 1.0 - smoothstep(20.0, 80.0, camR - R));
+    // (Not the Moon: it is far brighter than any star and stays in a daytime sky.)
+    if (!hit) col *= mix(u_stars * starsOut * exp(-12.0 * dot(add, vec3(0.333))), 1.0, inMoon(uv));
     if (u_cloudAmt > 0.001) {
       col = col * (1.0 - cl.a) + cl.rgb;
       // The sky's in-scatter that lies behind the cloud is hidden by it (about half the air from inside it,
@@ -807,6 +867,7 @@ export function addScatteringAtmosphere(viewer, opts = {}) {
     }
   };
 
+  const noMoon = new Cesium.Cartesian4(0, 0, 0, 0);
   const shared = {
     u_sunDir: () => {
       const p = scene.context.uniformState.sunPositionWC;
@@ -874,6 +935,7 @@ export function addScatteringAtmosphere(viewer, opts = {}) {
       ...shared,
       u_exposure: () => exposure,
       u_stars: () => stars,
+      u_moonDisc: () => scene.moonDisc ?? noMoon,
       u_sunDepth: () => sunDepth,
       u_lights: () => lightsTexture || blackTexture(),
       u_cloudTex: blendStage.name,
@@ -894,8 +956,13 @@ export function addScatteringAtmosphere(viewer, opts = {}) {
     ground: scene.globe?.showGroundAtmosphere,
     fog: scene.fog?.enabled
   };
+  // Far from the Earth (on the way to the Sun) the air is a speck, and its sums would run out of precision: off.
+  const nearEarth = () => Cesium.Cartesian3.magnitude(scene.camera.positionWC) < 3e9;
+  scene.preUpdate.addEventListener(() => {
+    stage.enabled = enabled && nearEarth();
+  });
   const apply = (on) => {
-    stage.enabled = on;
+    stage.enabled = on && nearEarth();
     if (scene.skyAtmosphere) scene.skyAtmosphere.show = !on;
     if (scene.globe) scene.globe.showGroundAtmosphere = !on;
     if (scene.fog) scene.fog.enabled = !on;

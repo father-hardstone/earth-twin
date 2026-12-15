@@ -172,7 +172,9 @@ export function bindControlPanel(ctx) {
   const refresh = () => {
     if (!ctx.map) return;
     const { lat, lng } = ctx.map.getCenter();
-    elements.coordsDms.textContent = `${toDMS(lat, 'N', 'S')}, ${toDMS(lng, 'E', 'W')}`;
+    const body = ctx.map.getBody?.() ?? 'earth';
+    const on = body === 'moon' ? 'On the Moon: ' : body === 'sun' ? 'On the Sun: ' : '';
+    elements.coordsDms.textContent = `${on}${toDMS(lat, 'N', 'S')}, ${toDMS(lng, 'E', 'W')}`;
     if (!coordsEdited && !coordInputs.includes(document.activeElement)) {
       elements.inputLat.value = lat.toFixed(4);
       elements.inputLng.value = lng.toFixed(4);
@@ -214,6 +216,7 @@ export function bindControlPanel(ctx) {
   const goToPlace = async () => {
     const name = elements.inputPlace.value.trim();
     if (!name) return;
+    if ((ctx.map.getBody?.() ?? 'earth') !== 'earth') return say('Places are on the Earth: use "Back to the Earth" first');
     const featured = FEATURED_LOCATIONS.find((l) => l.title.toLowerCase() === name.toLowerCase());
     if (featured) return flyToLocation(ctx, featured);
     say('Searching...', 15000);

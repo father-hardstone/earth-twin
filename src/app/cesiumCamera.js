@@ -19,19 +19,22 @@ const PICK_TERRAIN_BELOW_M = 150_000; // closer than this, mountains make a real
 
 let picked = null;
 const pickedView = new Cesium.Matrix4();
-let pickedFrame = -1;
+let pickedAt = -Infinity;
 
 /** Ground point at the middle of the screen: {lng, lat, point}, or null when looking at the sky. */
 function pickViewCenter(scene) {
   const cam = scene.camera;
-  const frame = scene.frameState?.frameNumber;
-  if (frame === pickedFrame && Cesium.Matrix4.equals(cam.viewMatrix, pickedView)) return picked;
-  pickedFrame = frame;
+  // Finding the ground under a ray costs a few milliseconds near the ground: while the view stands still the answer
+  // is kept (looked at again once a second, as finer terrain may arrive).
+  const now = performance.now();
+  if (Cesium.Matrix4.equals(cam.viewMatrix, pickedView) && now - pickedAt < 1000) return picked;
+  pickedAt = now;
   Cesium.Matrix4.clone(cam.viewMatrix, pickedView);
   picked = null;
   try {
     if (!Number.isFinite(cam.position?.x)) return null;
-    const screen = new Cesium.Cartesian2(scene.canvas.clientWidth / 2, scene.canvas.clientHeight / 2);
+    // The canvas size from its pixel buffer: reading its size on the page would make the browser lay the page out.
+    const screen = new Cesium.Cartesian2(scene.canvas.width / 2 / scene.pixelRatio, scene.canvas.height / 2 / scene.pixelRatio);
     let point;
     if ((cam.positionCartographic?.height ?? Infinity) < PICK_TERRAIN_BELOW_M) {
       const ray = cam.getPickRay(screen);
@@ -246,7 +249,9 @@ export function flyToOrbitView(viewer, to, seconds) {
   const dist = Cesium.Cartesian3.distance(viewer.camera.positionWC, to.point);
   viewer.camera.flyToBoundingSphere(new Cesium.BoundingSphere(to.point, 0), {
     offset: new Cesium.HeadingPitchRange(to.heading, to.pitch, clampViewRange(to.range)),
-    duration: seconds ?? Cesium.Math.clamp(1.5 + Math.log10(Math.max(dist, 10) / 100) * 0.7, 1.5, 4.5)
+    // Unhurried, so the map can load ahead of you: about 5 s across a city, 8 s across the world.
+    duration: seconds ?? Cesium.Math.clamp(2.5 + Math.log10(Math.max(dist, 100) / 100) * 1.15, 2.5, 8),
+    easingFunction: Cesium.EasingFunction.SINUSOIDAL_IN_OUT
   });
 }
 

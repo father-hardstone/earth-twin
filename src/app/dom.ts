@@ -45,6 +45,8 @@ export type DomRefs = {
   lightRealtime: SlSwitch;
   terrainToggle: SlSwitch;
   buildingsToggle: SlSwitch;
+  treesToggle: SlSwitch;
+  auroraToggle: SlSwitch;
   waterToggle: SlSwitch;
 
   sidePanel: HTMLElement;
@@ -57,9 +59,12 @@ export type DomRefs = {
   backToLandingBtn: HTMLElement;
   btnCapture: HTMLButtonElement;
   btnMoon: HTMLButtonElement;
+  btnSunFly: HTMLButtonElement;
+  btnEarthHome: HTMLButtonElement;
   btnEarthMoon: HTMLButtonElement;
   btnLand: HTMLButtonElement;
   btnSunEvent: HTMLButtonElement;
+  btnAurora: HTMLButtonElement;
   btnMoonMarker: HTMLButtonElement;
   btnZoomIn: HTMLButtonElement;
   btnZoomOut: HTMLButtonElement;
@@ -110,6 +115,8 @@ export function getDomRefs(): DomRefs {
     lightRealtime: req('#light-realtime'),
     terrainToggle: req('#terrain-toggle'),
     buildingsToggle: req('#buildings-toggle'),
+    treesToggle: req('#trees-toggle'),
+    auroraToggle: req('#aurora-toggle'),
     waterToggle: req('#water-toggle'),
 
     sidePanel: req('#side-panel'),
@@ -122,9 +129,12 @@ export function getDomRefs(): DomRefs {
     backToLandingBtn: req('#back-to-landing'),
     btnCapture: req('#btn-capture'),
     btnMoon: req('#btn-moon'),
+    btnSunFly: req('#btn-sun-fly'),
+    btnEarthHome: req('#btn-earth-home'),
     btnEarthMoon: req('#btn-earth-moon'),
     btnLand: req('#btn-land'),
     btnSunEvent: req('#btn-sun-event'),
+    btnAurora: req('#btn-aurora'),
     btnMoonMarker: req('#btn-moon-marker'),
     btnZoomIn: req('#btn-zoom-in'),
     btnZoomOut: req('#btn-zoom-out'),

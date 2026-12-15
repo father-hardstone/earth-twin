@@ -50,6 +50,7 @@ const VERTEX = `
   uniform vec3 uN;
   uniform vec3 uU;           // east / north / up of the patch centre, Earth-fixed unit vectors
   uniform vec3 uOriginMod;
+  uniform float uSeaH;       // sea surface height above the ellipsoid (m): the patch rides on it
   uniform float uTime;
   uniform float uWaveSpeed;
   uniform float uHeightScale;
@@ -66,7 +67,7 @@ const VERTEX = `
     float cell = 0.0355 * max(r, 0.5);                                   // mesh spacing here
     float edge = 1.0 - smoothstep(0.55 * uRadius, uRadius, r);
     vec3 flatPos = uE * aLocal.x + uN * aLocal.y - uU * (r * r * (0.5 / ${EARTH_RADIUS_M}.0)); // follows Earth's curve
-    vec3 q0 = flatPos + uCenterRel + uOriginMod;
+    vec3 q0 = flatPos + uU * uSeaH + uCenterRel + uOriginMod;
     float h = 0.0;
     for (int k = 0; k < 5; k++) {
       float vis = 1.0 - smoothstep(0.25 * OC_CELL[k], 0.7 * OC_CELL[k], cell); // too fine for the mesh => off
@@ -76,7 +77,7 @@ const VERTEX = `
     h *= uHeightScale * edge;
     h += uChop * (1.0 - smoothstep(60.0, 450.0, r)) * oceanChop(q0, uTime, uWaveSpeed, cell).w; // tall sharp waves, near you only
     h += uRogue * (1.0 - smoothstep(250.0, 1300.0, r)) * oceanRogue(q0, uTime, uWaveSpeed, cell).w; // rare very tall swells
-    vec3 relECEF = flatPos + uU * h + uCenterRel;
+    vec3 relECEF = flatPos + uU * (h + uSeaH) + uCenterRel;
     vec3 relEC = mat3(czm_view) * relECEF;
     v_relEC = relEC;
     v_q = q0;
@@ -189,6 +190,7 @@ export class OceanPatch {
       uN: () => this._n,
       uU: () => this._u,
       uOriginMod: () => s.originMod,
+      uSeaH: () => s.seaH,
       uTime: () => s.time,
       uWaveSpeed: () => s.waveSpeed,
       uHeightScale: () => this._heightScale,

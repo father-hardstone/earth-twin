@@ -22,6 +22,7 @@ export function createCapture(viewer, pacing) {
     const globe = scene.globe;
     const before = { scale: viewer.resolutionScale, sse: globe.maximumScreenSpaceError, cache: globe.tileCacheSize };
     pacing.hold(true);
+    scene.capturingPicture = longSide > 0; // large pictures get finer Sun rays; "Screen" stays as seen
     canvas.style.pointerEvents = 'none'; // a drag in the middle would smear the picture
     try {
       const css = Math.max(canvas.clientWidth, canvas.clientHeight);
@@ -68,6 +69,7 @@ export function createCapture(viewer, pacing) {
       globe.tileCacheSize = before.cache;
       canvas.style.pointerEvents = '';
       pacing.hold(false);
+      scene.capturingPicture = false;
       busy = false;
     }
   };

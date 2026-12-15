@@ -10,7 +10,6 @@ import * as Cesium from 'cesium';
  */
 const IDLE_FRAME_MS = 1000 / 30;
 const IDLE_AFTER_MS = 900;
-const WAVES_BELOW_M = 3000; // near the surface the waves are visible and keep the full rate
 const GPU_HIGH_MS = 12.5; // of the 16.7 ms a 60 fps frame has
 const GPU_LOW_MS = 6.5;
 const STEP = 0.87;
@@ -55,8 +54,14 @@ export function createRenderPacing(viewer, { maxHeight = 1440, minHeight = 1080 
   let samples = [];
   let lastChange = performance.now() + 4000; // let loading settle first
   let lastDown = -Infinity;
+  let movedAt = performance.now();
   const judge = (now) => {
     if (held || samples.length < 24) return;
+    // Only while the view moves: a change of resolution is visible as a jump, and a still picture must stay still.
+    if (now - movedAt > 500) {
+      samples = [];
+      return;
+    }
     const ms = samples.sort((a, b) => a - b)[samples.length >> 1];
     samples = [];
     const { min, max } = bounds();
@@ -90,10 +95,12 @@ export function createRenderPacing(viewer, { maxHeight = 1440, minHeight = 1080 
       const moved = !Cesium.Matrix4.equalsEpsilon(scene.camera.viewMatrix, lastView, 1e-9, 1e-3);
       if (moved) {
         Cesium.Matrix4.clone(scene.camera.viewMatrix, lastView);
+        movedAt = now;
         wake();
       }
-      const height = scene.camera.positionCartographic?.height ?? 0;
-      idle = now > activeUntil && height > WAVES_BELOW_M && scene.globe.tilesLoaded;
+      // Resting everywhere, near the ground too: the waves and drifting clouds still move smoothly at half rate, and
+      // a still view at full rate kept a third of a processor core busy for nothing.
+      idle = now > activeUntil && scene.globe.tilesLoaded;
       if (idle && now - lastDraw < IDLE_FRAME_MS - 4) return false;
       const gap = now - lastDraw;
       lastDraw = now;

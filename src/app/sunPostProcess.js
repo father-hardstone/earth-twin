@@ -39,7 +39,8 @@ export function addSunCameraLensEffect(viewer, lensTime0, onRaysVisibilityChange
   viewer.scene.preRender.addEventListener((scene) => {
     const sunWC = scene.context.uniformState.sunPositionWC;
     sunOcclusion = sunAtmosphereVisibility(scene, sunWC);
-    if (scene.sun) scene.sun.show = sunOcclusion > 0.5;
+    // Close to the Sun its own body is drawn; Cesium's sprite would be a second, differently scaled sun.
+    if (scene.sun) scene.sun.show = sunOcclusion > 0.5 && !scene.sunBodyOn;
     sunOcclusion *= scene.sunCloudTransmit ?? 1;
   });
 

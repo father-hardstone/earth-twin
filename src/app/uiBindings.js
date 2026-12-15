@@ -161,9 +161,19 @@ export function bindUi(ctx, router) {
     ctx.map?.emit?.('cesium-refresh-terrain');
   });
 
+  elements.treesToggle.addEventListener('sl-change', (event) => {
+    state.treesEnabled = event.target.checked;
+    ctx.trees?.setVisible(state.treesEnabled);
+  });
+
+  elements.auroraToggle.addEventListener('sl-change', (event) => {
+    state.auroraEnabled = event.target.checked;
+    ctx.aurora?.setVisible(state.auroraEnabled);
+  });
+
   elements.waterToggle.addEventListener('sl-change', (event) => {
     state.waterMaskEnabled = event.target.checked;
-    ctx.map.emit('cesium-refresh-terrain');
+    ctx.setOceanEnabled?.(state.waterMaskEnabled);
   });
 
   // --- Initial Sync ---
@@ -180,14 +190,13 @@ export function bindUi(ctx, router) {
     
     elements.terrainToggle.checked = state.terrainEnabled;
     elements.buildingsToggle.checked = state.buildingsEnabled;
+    elements.treesToggle.checked = state.treesEnabled;
+    elements.auroraToggle.checked = state.auroraEnabled;
     elements.waterToggle.checked = state.waterMaskEnabled;
     
     panel.follow();
     toolbar.follow();
   };
-
-  // The water mask only exists in Cesium's own terrain, which needs an access token.
-  document.getElementById('water-row').hidden = !import.meta.env?.VITE_CESIUM_ION_TOKEN;
 
   setPanelOpen(false);
 }

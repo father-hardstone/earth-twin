@@ -11,7 +11,7 @@ import {
 import { addSunCameraLensEffect } from './sunPostProcess.js';
 import { addPhysicalSun } from './sunPhysical.js';
 import { addScatteringAtmosphere } from './scatteringAtmosphere.js';
-import { locateMoon, showEarthWithMoon } from './cesiumMoonView.js';
+import { showEarthWithMoon } from './cesiumMoonView.js';
 import { createMoonMarker } from './moonMarker.js';
 import { loadTerrain, updateTerrainExaggeration } from './cesiumAssets.js';
 import { createHybridBuildings } from './buildingsHybrid.js';
@@ -22,12 +22,18 @@ import { createSurfaceControls } from './cesiumSurfaceControls.js';
 import { landOnSurface, flyToSunEvent } from './cesiumSurfaceNav.js';
 import { createEsriNoDataPolicy, createAdaptiveTileDetail } from './cesiumTileLoading.js';
 import { createSkyBox } from './cesiumSkybox.js';
-import { createScaledMoon } from './cesiumMoon.js';
+import { createMoonBody, MOON_RADIUS_M } from './moonBody.js';
+import { createSunBody } from './sunBody.js';
+import { createAnchors } from './anchor.js';
 import { addAtmosphereRim } from './atmosphereRim.js';
 import { createMapAdapter } from './cesiumAdapter.js';
 import { configureCesiumCartography } from './cesiumCartography.js';
 import { ESRI_DARK_TILES, ESRI_WORLD_IMAGERY_TILES } from '../config/endpoints.js';
 import { createCapture } from './capture.js';
+import { createTreeLayer } from './trees.js';
+import { createAuroraLayer } from './auroraLayer.js';
+import { matchImageryColour } from './imageryColorMatch.js';
+import { addTerrainFade } from './terrainFade.js';
 import { createRenderPacing } from './renderPacing.js';
 import { addPolarCaps } from './polarCaps.js';
 import { addOceanSurface } from './oceanSurface.js';
@@ -46,12 +52,6 @@ import viewSettings from '../config/viewSettings.json';
 const SKYBOX_DARKNESS_BRIGHTNESS = Number.isFinite(viewSettings?.skyDarknessBrightness)
   ? Math.max(0, Math.min(1, viewSettings.skyDarknessBrightness))
   : 0.1;
-const MOON_SCALE = Number.isFinite(viewSettings?.moonScale)
-  ? Math.max(0.1, viewSettings.moonScale)
-  : 1.25;
-const MOON_DISTANCE_SCALE = Number.isFinite(viewSettings?.moonDistanceScale)
-  ? Math.max(0.1, viewSettings.moonDistanceScale)
-  : 1.12;
 const ATMOSPHERE_BRIGHTNESS_SHIFT = Number.isFinite(viewSettings?.atmosphereBrightnessShift)
   ? viewSettings.atmosphereBrightnessShift
   : -0.15;
@@ -77,6 +77,18 @@ const SKYBOX_SOURCES_NORMAL = {
 };
 
 
+/** Esri satellite pictures, with the close-up photos colour-matched to the wider ones. */
+function satelliteImagery() {
+  const noData = createEsriNoDataPolicy();
+  const provider = new Cesium.UrlTemplateImageryProvider({
+    url: ESRI_WORLD_IMAGERY_TILES[0],
+    maximumLevel: 19,
+    tileDiscardPolicy: noData,
+    credit: new Cesium.Credit('Imagery © Esri, Maxar, Earthstar Geographics')
+  });
+  return matchImageryColour(provider, ESRI_WORLD_IMAGERY_TILES[0], noData);
+}
+
 export async function initCesiumGlobe(ctx, containerEl, initialView) {
   if (!containerEl) throw new Error('Missing Cesium container element');
 
@@ -99,21 +111,17 @@ export async function initCesiumGlobe(ctx, containerEl, initialView) {
     // Explicit base imagery: the default (Cesium ion / Bing) needs a valid ion token,
     // and without one the base layer never becomes ready so the globe never draws.
     // Esri is Web Mercator: it ends near 85 degrees. Clip it there; the polar-cap layers (below) take over.
-    baseLayer: new Cesium.ImageryLayer(
-      new Cesium.UrlTemplateImageryProvider({
-        url: ESRI_WORLD_IMAGERY_TILES[0],
-        maximumLevel: 19,
-        tileDiscardPolicy: createEsriNoDataPolicy(),
-        credit: new Cesium.Credit('Imagery © Esri, Maxar, Earthstar Geographics')
-      }),
-      { rectangle: Cesium.Rectangle.fromDegrees(-180, -84.9, 180, 84.9) }
-    ),
+    baseLayer: new Cesium.ImageryLayer(satelliteImagery(), {
+      rectangle: Cesium.Rectangle.fromDegrees(-180, -84.9, 180, 84.9)
+    }),
     globe: new Cesium.Globe(Cesium.Ellipsoid.WGS84)
   });
 
   // Polar caps (Esri has no imagery past ~85 degrees): NASA VIIRS, faded in under Esri's edge.
   addPolarCaps(viewer);
-  addOceanSurface(viewer);
+  const ocean = addOceanSurface(viewer);
+  ctx.setOceanEnabled = (on) => ocean.setEnabled(!!on);
+  ctx.setOceanEnabled(ctx.state.waterMaskEnabled);
 
   // Use a resilient render loop: Cesium's default loop stops permanently on a single render error.
   // We want to survive transient 0x0 canvas frames (which can happen during layout/fullscreen changes).
@@ -123,7 +131,7 @@ export async function initCesiumGlobe(ctx, containerEl, initialView) {
   // Tile detail is driven by createAdaptiveTileDetail (below): crisp at rest, coarser while moving.
   viewer.scene.globe.maximumScreenSpaceError = 2.0;
   viewer.scene.globe.preloadAncestors = true; // Surface textures load first
-  viewer.scene.globe.tileCacheSize = 256; // Enough for fly-bys; older tiles come back from the on-disk tile cache
+  viewer.scene.globe.tileCacheSize = 512; // Fewer tiles than this and ones just seen are dropped and popped back in
   viewer.scene.globe.depthTestAgainstTerrain = true;
 
   // Interaction & Controls Setup
@@ -169,10 +177,10 @@ export async function initCesiumGlobe(ctx, containerEl, initialView) {
   let terrainInUse = '';
   const refreshTerrain = async () => {
     // 1. Terrain & Water Mask. Only when it changed: a new provider throws away every loaded tile.
-    const wanted = `${ctx.state.terrainEnabled}/${ctx.state.waterMaskEnabled}`;
+    const wanted = `${ctx.state.terrainEnabled}`;
     if (wanted !== terrainInUse) {
       terrainInUse = wanted;
-      if (ctx.state.terrainEnabled) await loadTerrain(viewer, ctx.state.waterMaskEnabled);
+      if (ctx.state.terrainEnabled) await loadTerrain(viewer);
       else viewer.terrainProvider = new Cesium.EllipsoidTerrainProvider();
     }
 
@@ -198,6 +206,7 @@ export async function initCesiumGlobe(ctx, containerEl, initialView) {
   const adaptiveTiles = createAdaptiveTileDetail(viewer, () => pacing.idle, () => pacing.held);
 
   ctx.capture = createCapture(viewer, pacing);
+  ctx.trees = createTreeLayer(viewer, { enabled: ctx.state.treesEnabled });
 
   // Lighting & Sun
   viewer.clock.currentTime = Cesium.JulianDate.now();
@@ -213,15 +222,23 @@ export async function initCesiumGlobe(ctx, containerEl, initialView) {
   // atmosphere rim can occlude the Moon and other scene geometry.
   addAtmosphereRim(viewer, { offset: 0.002 });
 
-  const moonTextureUrl = viewer.scene.moon?.textureUrl;
   // Disable Cesium's built-in moon; we render a custom scaled primitive instead.
+  // Removed, not just hidden: something switched it back on, and with the logarithmic depth buffer it draws nothing yet
+  // writes depth over a wide patch of sky. The air then took that sky for ground: stars in a daytime sky, the sunrise
+  // glow gone, depending on how far you tilted the view.
   if (viewer.scene.moon) {
-    viewer.scene.moon.show = false;
+    viewer.scene.moon = viewer.scene.moon.destroy();
   }
-  const moon = createScaledMoon(MOON_SCALE, MOON_DISTANCE_SCALE, moonTextureUrl);
-  viewer.scene.primitives.add(moon.primitive);
-  moon.primitive.show = true;
-  ctx.locateMoon = () => locateMoon(ctx, viewer, moon.primitive);
+  // The Moon and the Sun as bodies at their real places, and the camera anchored to one of them or to the Earth.
+  const moon = createMoonBody(viewer);
+  const sun = createSunBody(viewer);
+  const anchors = createAnchors(viewer, { moon, sun });
+  ctx.anchors = anchors;
+  ctx.locateMoon = () => anchors.go('moon');
+  ctx.flyToSun = () => anchors.go('sun');
+  ctx.flyToEarth = () => anchors.go('earth');
+  ctx.faceEarth = () => anchors.findEarth();
+  ctx.showEarthFromMoon = () => anchors.earthrise();
   ctx.showEarthMoon = () => showEarthWithMoon(ctx, viewer, moon.primitive);
   ctx.landOnSurface = () => landOnSurface(viewer);
   ctx.flyToSunEvent = () => flyToSunEvent(viewer);
@@ -229,17 +246,9 @@ export async function initCesiumGlobe(ctx, containerEl, initialView) {
     viewer,
     containerEl,
     moon.primitive,
-    Cesium.Ellipsoid.MOON.maximumRadius * MOON_SCALE
+    MOON_RADIUS_M * 1.55
   );
   ctx.toggleMoonMarker = () => moonMarker.toggle();
-  viewer.scene.preRender.addEventListener((scene, time) => {
-    if (moon.primitive.show) {
-      moon._updateModelMatrix(time);
-      try {
-        moon._updateAtmosphere(scene.frameState);
-      } catch (e) {}
-    }
-  });
   // Natural Palette: Improved horizon fade to remove "plastic" feel
   configureAtmosphere(viewer, {
     thicknessScale: ATMOSPHERE_THICKNESS_SCALE,
@@ -295,7 +304,17 @@ export async function initCesiumGlobe(ctx, containerEl, initialView) {
     };
     // Our own sun-aware scattering atmosphere (must run before the sun stage so the Sun's glare
     // is drawn on top of the sky).
+    addTerrainFade(viewer); // first: it works on the bare ground, under the air and clouds
     scattering = addScatteringAtmosphere(viewer, { clouds: !!ctx.state.cloudsEnabled });
+    // Aurora is light added over that sky, before the Sun's glare.
+    const aurora = createAuroraLayer(viewer, { enabled: ctx.state.auroraEnabled });
+    ctx.aurora = aurora;
+    ctx.flyToAurora = () => {
+      ctx.state.auroraEnabled = true;
+      aurora.setVisible(true);
+      ctx.syncUiToState?.();
+      return aurora.flyToNearest();
+    };
     // Clouds live inside this stage; the Clouds switch just fades them in and out.
     ctx.setAtmosphereVisible = (on) => {
       if (scattering.isEnabled() === !!on) return;
@@ -450,12 +469,24 @@ export async function initCesiumGlobe(ctx, containerEl, initialView) {
   // Custom render loop (see note above).
   let renderRaf = 0;
   let lastRenderErrorAt = 0;
+  // Only when the map's box really changes size: asking for it every frame made the browser lay the whole page out
+  // again each time (the HUD changes a little every frame), a steady cost of processor time doing nothing.
+  let needsResize = true;
+  const sizeWatch = new ResizeObserver(() => {
+    needsResize = true;
+  });
+  sizeWatch.observe(viewer.container);
+  // Cesium's Viewer also measures itself after every frame's update: the same cost, so it is left to the watcher above.
+  viewer.scene.postUpdate.removeEventListener(Cesium.Viewer.prototype.resize, viewer);
   const renderLoop = () => {
     if (destroyed) return;
     renderRaf = window.requestAnimationFrame(renderLoop);
     if (!pacing.shouldDraw(performance.now())) return;
     try {
-      viewer.resize();
+      if (needsResize) {
+        needsResize = false;
+        viewer.resize();
+      }
       pacing.beginDraw();
       try {
         viewer.render();

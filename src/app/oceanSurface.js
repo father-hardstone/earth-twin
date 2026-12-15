@@ -32,8 +32,11 @@ const OCEAN_FRAGMENT = `
     czm_material material = czm_getDefaultMaterial(materialInput);
     material.alpha = 0.0;
 
-    // Sea mask: the terrain is exactly 0 m there. Soft edge so the coast is not a hard line.
-    float mask = (1.0 - smoothstep(0.05, 0.9, materialInput.height)) * strength;
+    // Sea mask. With the free terrain the sea is exactly 0 m, so height says it. Cesium's own terrain has the sea at the
+    // geoid (tens of metres either way, and with a sea floor in places), so there the tile's water mask says it.
+    float heightSea = 1.0 - smoothstep(0.05, 0.9, materialInput.height);
+    float mask = heightSea * strength;
+    if (useMask > 0.5) mask = smoothstep(0.2, 0.8, materialInput.waterMask) * strength; // (only read when it exists)
     if (mask < 0.003) return material;
 
     vec3 relEC = -materialInput.positionToEyeEC;          // surface point relative to the camera (eye space)
@@ -79,7 +82,8 @@ export function addOceanSurface(viewer, opts = {}) {
         strength: baseStrength,
         nadir: new Cesium.Cartesian3(),
         patchR: PATCH_RADIUS_M,
-        patchOn: 0.0
+        patchOn: 0.0,
+        useMask: 0.0
       },
       source: OCEAN_FRAGMENT
     },
@@ -93,7 +97,31 @@ export function addOceanSurface(viewer, opts = {}) {
     waveSpeed: opts.waveSpeed ?? 1.0,
     originMod: new Cesium.Cartesian3(),
     nadir: new Cesium.Cartesian3(),
-    patchOn: 0
+    patchOn: 0,
+    seaH: 0 // height of the sea surface above the ellipsoid under the camera (m)
+  };
+  let water = 1; // 0..1: is the camera over water (eases, so the 3D waves fade rather than pop)
+  let probeAt = 0;
+  const carto = new Cesium.Cartographic();
+
+  /** Is this spot water, by the terrain tile's own water mask? true / false, or null when that is not known. */
+  const waterAt = (c) => {
+    const tiles = scene.globe._surface?._tilesToRender;
+    if (!tiles) return null;
+    for (const tile of tiles) {
+      const r = tile.rectangle;
+      if (c.longitude < r.west || c.longitude > r.east || c.latitude < r.south || c.latitude > r.north) continue;
+      const wm = tile.data?.terrainData?._waterMask;
+      if (!wm || !wm.length) return null;
+      if (wm.length === 1) return wm[0] > 0;
+      const n = Math.round(Math.sqrt(wm.length));
+      const u = (c.longitude - r.west) / (r.east - r.west);
+      const v = (c.latitude - r.south) / (r.north - r.south);
+      const x = Math.min(n - 1, Math.max(0, Math.floor(u * n)));
+      const y = Math.min(n - 1, Math.max(0, Math.floor((1 - v) * n)));
+      return wm[y * n + x] > 127 || wm[y * n + x] === 1;
+    }
+    return null;
   };
   const patch = new OceanPatch(state, { waveHeight: opts.waveHeight ?? 2.5, chop: opts.chop ?? 3.0, rogue: opts.rogue ?? 7.0 });
   scene.primitives.add(patch);
@@ -111,9 +139,27 @@ export function addOceanSurface(viewer, opts = {}) {
       state.originMod
     );
     scene.globe.ellipsoid.scaleToGeodeticSurface(p, state.nadir);
+    // Cesium's terrain: where the sea is, and how high (its surface is not at 0 m).
+    const useMask = scene.terrainProvider?.hasWaterMask ? 1 : 0;
+    if (useMask) {
+      const now = performance.now();
+      if (height < 4000 && now - probeAt > 150) {
+        probeAt = now;
+        Cesium.Cartographic.fromCartesian(p, scene.globe.ellipsoid, carto);
+        const isWater = waterAt(carto);
+        if (isWater !== null) {
+          const h = scene.globe.getHeight(carto);
+          if (isWater && Number.isFinite(h)) state.seaH = h;
+          water = isWater ? 1 : 0;
+        }
+      }
+    } else {
+      state.seaH = 0;
+      water = 1;
+    }
     state.patchOn =
       patch.show && scene.mode === Cesium.SceneMode.SCENE3D
-        ? 1 - smoothstep01((height - PATCH_FULL_BELOW_M) / (PATCH_GONE_ABOVE_M - PATCH_FULL_BELOW_M))
+        ? (1 - smoothstep01((height - state.seaH - PATCH_FULL_BELOW_M) / (PATCH_GONE_ABOVE_M - PATCH_FULL_BELOW_M))) * (useMask ? water : 1)
         : 0;
 
     const u = material.uniforms;
@@ -123,7 +169,19 @@ export function addOceanSurface(viewer, opts = {}) {
     u.originMod = Cesium.Cartesian3.clone(state.originMod, u.originMod);
     u.nadir = Cesium.Cartesian3.clone(state.nadir, u.nadir);
     u.patchOn = state.patchOn;
+    u.useMask = useMask;
   });
+
+  viewer.earthTwinOcean = {
+    /** Height of the sea surface at this spot (m above the ellipsoid) if it is water, else null. */
+    waterHeightAt(c) {
+      if (!scene.terrainProvider?.hasWaterMask) {
+        const h = scene.globe.getHeight(c);
+        return Number.isFinite(h) && h <= 0.5 ? 0 : null;
+      }
+      return waterAt(c) === true && Number.isFinite(scene.globe.getHeight(c)) ? scene.globe.getHeight(c) : null;
+    }
+  };
 
   return {
     material,

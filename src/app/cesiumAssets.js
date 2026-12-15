@@ -11,13 +11,15 @@ if (ION_TOKEN) {
  * otherwise (or if that fails) the free AWS Terrain Tiles, resampled to the globe's geographic tiling
  * (see terrariumTerrain.js). Either way the globe has real relief.
  */
-export async function loadTerrain(viewer, waterMaskEnabled = true) {
+export async function loadTerrain(viewer) {
   if (ION_TOKEN) {
     try {
       viewer.terrainProvider = await Cesium.CesiumTerrainProvider.fromIonAssetId(1, {
         requestVertexNormals: true,
-        requestWaterMask: waterMaskEnabled
+        // The app's own sea needs to know where the water is (its height is not 0 m in this terrain).
+        requestWaterMask: true
       });
+      viewer.scene.globe.showWaterEffect = false; // Cesium's own water shading is not used: the app has its own sea
       return;
     } catch (e) {
       console.warn('Cesium World Terrain failed, using AWS Terrain Tiles:', e);

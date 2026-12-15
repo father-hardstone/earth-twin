@@ -58,9 +58,11 @@ export async function landOnSurface(viewer) {
   carto.height = 0;
 
   const ground = await groundHeight(viewer, carto);
-  // Over open sea, come down to wave level (the 3D waves only read from a few tens of metres up).
-  const overSea = !(ground > 0.5);
-  carto.height = Math.max(ground, 0) + (overSea ? LAND_HEIGHT_OVER_SEA_M : LAND_HEIGHT_ABOVE_GROUND_M);
+  // Over open sea, come down to wave level (the 3D waves only read from a few tens of metres up). The sea is not at
+  // 0 m in Cesium's terrain, so ask the sea itself.
+  const seaHeight = viewer.earthTwinOcean?.waterHeightAt(carto);
+  const overSea = seaHeight != null || !(ground > 0.5);
+  carto.height = (seaHeight ?? Math.max(ground, 0)) + (overSea ? LAND_HEIGHT_OVER_SEA_M : LAND_HEIGHT_ABOVE_GROUND_M);
   const destination = Cesium.Cartographic.toCartesian(carto, ellipsoid);
 
   camera.flyTo({

@@ -46,8 +46,17 @@ export const ESRI_TRANSPORTATION_TILES = 'https://services.arcgisonline.com/ArcG
 /** Google Map Tiles API — Photorealistic 3D Tiles (textured mesh, ~2500+ cities). */
 export const GOOGLE_PHOTOREALISTIC_3D_TILES_URL = 'https://tile.googleapis.com/v1/3dtiles/root.json';
 
-/** Public Overpass mirrors for OpenStreetMap building footprints (fallback extrusion). */
+/** Public Overpass mirrors for OpenStreetMap trees and buildings, tried in turn when one refuses. */
 export const OVERPASS_API_URLS = [
+  'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
+  'https://overpass.private.coffee/api/interpreter',
   'https://overpass-api.de/api/interpreter',
   'https://overpass.kumi.systems/api/interpreter'
 ];
+
+/** NOAA Space Weather Prediction Center: OVATION aurora forecast, a 1 degree grid. */
+export const NOAA_AURORA_URL = 'https://services.swpc.noaa.gov/json/ovation_aurora_latest.json';
+
+/** NOAA Space Weather Prediction Center: the Sun's numbered active regions (where, how big) and the last week's X-ray flares. */
+export const NOAA_SOLAR_REGIONS_URL = 'https://services.swpc.noaa.gov/json/solar_regions.json';
+export const NOAA_XRAY_FLARES_URL = 'https://services.swpc.noaa.gov/json/goes/primary/xray-flares-7-day.json';

@@ -1,4 +1,5 @@
 import * as Cesium from 'cesium';
+import { isAwayFromEarth } from './anchor.js';
 import {
   applyWheelZoom,
   getCameraViewRange,
@@ -29,6 +30,9 @@ export function configureInteraction(viewer, steering) {
   if (!canvas) return;
 
   const handler = new Cesium.ScreenSpaceEventHandler(canvas);
+  // While the camera belongs to the Moon or the Sun (anchor.js), none of this acts.
+  const setInputAction = handler.setInputAction.bind(handler);
+  handler.setInputAction = (fn, ...rest) => setInputAction((...args) => (isAwayFromEarth() ? undefined : fn(...args)), ...rest);
 
   // Wheel zoom is eased: each wheel event adds to a pending amount (in wheel notches) that is drained
   // exponentially every frame, so a notch glides in over ~ZOOM_SMOOTH_MS instead of jumping in one frame.
@@ -36,6 +40,7 @@ export function configureInteraction(viewer, steering) {
   const ZOOM_SMOOTH_MS = 120;
   let pendingZoomSteps = 0;
   const onWheel = (event) => {
+    if (isAwayFromEarth()) return;
     event.preventDefault();
     const d = -event.deltaY;
     if (!Number.isFinite(d) || d === 0) return;
@@ -130,7 +135,11 @@ export function configureInteraction(viewer, steering) {
   const LEVEL_RATE = 5; // per second
   const settle = (camera, dtSec) => {
     const style = currentStyle(camera);
-    if (style === 'free' || isMovingByItself(viewer) || !getViewAnchor(viewer.scene)) return;
+    if (style === 'free' || isMovingByItself(viewer)) return;
+    // Nothing to level (the usual case): stop before asking where the ground is, which costs a ray test every frame.
+    const tilted = Math.abs(Cesium.Math.negativePiToPi(camera.roll)) > 1e-4 && camera.pitch > -1.5;
+    if (!tilted && style !== 'north') return;
+    if (!getViewAnchor(viewer.scene)) return;
     const keep = Math.exp(-LEVEL_RATE * dtSec);
     const ease = (angle) => (Math.abs(angle) < 0.002 ? 0 : angle * keep);
     // Looking straight down, roll and heading are the same turn: only a tilted view has a horizon to level.
@@ -292,6 +301,10 @@ export function configureInteraction(viewer, steering) {
   const removePreRender = viewer.scene.preRender.addEventListener(() => {
     // Keep axis unlocked even if other code sets it.
     controller.constrainedAxis = undefined;
+    if (isAwayFromEarth()) {
+      lastFrameAt = performance.now();
+      return;
+    }
 
     const camera = viewer.camera;
     if (!camera) return;
@@ -331,14 +344,14 @@ export function configureInteraction(viewer, steering) {
       // 1:1 look: radians per pixel, so the world follows the cursor (drag right => the view turns
       // left). No momentum; the camera stops when the (smoothed) pointer does.
       const fovy = camera.frustum?.fovy ?? camera.frustum?.fov ?? 1;
-      const radPerPx = fovy / Math.max(1, canvas.clientHeight);
+      const radPerPx = fovy / Math.max(1, canvas.height / viewer.scene.pixelRatio);
       applyLook(camera, takeX * radPerPx, takeY * radPerPx);
       yawRate = 0;
       pitchRate = 0;
       return;
     }
 
-    const radPerPx = orbitRadiansPerPixel(camera, canvas.clientHeight);
+    const radPerPx = orbitRadiansPerPixel(camera, canvas.height / viewer.scene.pixelRatio);
     let yaw = clamp(-takeX * radPerPx, -MAX_STEP_RAD, MAX_STEP_RAD);
     let pitch = clamp(-takeY * radPerPx, -MAX_STEP_RAD, MAX_STEP_RAD);
 

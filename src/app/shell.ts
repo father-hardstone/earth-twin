@@ -111,14 +111,17 @@ export function renderAppShell() {
     <aside class="map-hud map-hud--right" aria-label="Map controls">
       <div class="map-hud__toolbar">
         <div id="fps-monitor" class="map-hud__chip" aria-label="Frames per second">0 FPS</div>
-        <button id="btn-view-mode" class="map-hud__btn" type="button" aria-label="View mode" data-tip="View mode" data-key="V" aria-haspopup="menu" aria-expanded="false" aria-controls="view-mode-menu"></button>
-        <span class="map-hud__gap" aria-hidden="true"></span>
-        <button id="btn-land" class="map-hud__btn" type="button" aria-label="Land on the surface, then fly with W A S D" data-tip="Land on the surface, then fly with W A S D"></button>
-        <button id="btn-sun-event" class="map-hud__btn" type="button" aria-label="Go to the nearest sunrise or sunset" data-tip="Go to the nearest sunrise or sunset"></button>
+        <button id="btn-view-mode" data-earth-only class="map-hud__btn" type="button" aria-label="View mode" data-tip="View mode" data-key="V" aria-haspopup="menu" aria-expanded="false" aria-controls="view-mode-menu"></button>
+        <span class="map-hud__gap" data-earth-only aria-hidden="true"></span>
+        <button id="btn-land" data-earth-only class="map-hud__btn" type="button" aria-label="Land on the surface, then fly with W A S D" data-tip="Land on the surface, then fly with W A S D"></button>
+        <button id="btn-sun-event" data-earth-only class="map-hud__btn" type="button" aria-label="Go to the nearest sunrise or sunset" data-tip="Go to the nearest sunrise or sunset"></button>
+        <button id="btn-aurora" data-earth-only class="map-hud__btn" type="button" aria-label="Go to the nearest northern or southern lights" data-tip="Go to the nearest northern or southern lights"></button>
         <span class="map-hud__gap" aria-hidden="true"></span>
         <button id="btn-moon-marker" class="map-hud__btn" type="button" aria-label="Point out where the Moon is" data-tip="Point out where the Moon is" aria-pressed="false"></button>
         <button id="btn-earth-moon" class="map-hud__btn" type="button" aria-label="See the Earth and the Moon together" data-tip="See the Earth and the Moon together"></button>
-        <button id="btn-moon" class="map-hud__btn" type="button" aria-label="Fly to the Moon" data-tip="Fly to the Moon"></button>
+        <button id="btn-moon" class="map-hud__btn" type="button" aria-label="Fly to the Moon" data-tip="Fly to the Moon, and stay with it"></button>
+        <button id="btn-sun-fly" class="map-hud__btn" type="button" aria-label="Fly to the Sun" data-tip="Fly to the Sun, and stay with it"></button>
+        <button id="btn-earth-home" class="map-hud__btn" type="button" aria-label="Back to the Earth" data-tip="Back to the Earth" hidden></button>
         <span class="map-hud__gap" aria-hidden="true"></span>
         <button id="btn-capture" class="map-hud__btn" type="button" aria-label="Save a picture of this view" data-tip="Save a picture of this view" aria-haspopup="menu" aria-expanded="false"></button>
         <button id="btn-fullscreen" class="map-hud__btn" type="button" aria-label="Fullscreen" data-tip="Fullscreen" data-key="F"></button>
@@ -196,7 +199,7 @@ export function renderAppShell() {
             </label>
             <button id="btn-go-coords" class="btn-go" type="button" title="Go to these coordinates">Go</button>
           </div>
-          <div class="input-row">
+          <div class="input-row" data-earth-only>
             <input type="text" id="input-place" placeholder="Search any place" class="search-input" aria-label="Search any place" autocomplete="off">
             <button id="btn-pin-location" class="btn-go" type="button" title="Find this place">Find</button>
           </div>
@@ -254,14 +257,14 @@ export function renderAppShell() {
             </div>
           </div>
 
-          <hr class="separator" />
+          <hr class="separator" data-earth-only />
 
           <!-- Core Toggles -->
-          <div class="control-row" data-tip="Plain dark map with place names instead of satellite pictures">
+          <div class="control-row" data-earth-only data-tip="Plain dark map with place names instead of satellite pictures">
             <span>Dark Matter View</span>
             <sl-switch id="view-dark"></sl-switch>
           </div>
-          <div id="day-night-container" class="day-night-group">
+          <div id="day-night-container" class="day-night-group" data-earth-only>
             <div class="control-row" data-tip="The Sun moves in real time. Off: it stands still">
               <span>Live Sun position</span>
               <sl-switch id="light-realtime"></sl-switch>
@@ -273,7 +276,7 @@ export function renderAppShell() {
           </div>
         </div>
 
-        <div class="settings-menus" role="group" aria-label="Additional settings">
+        <div class="settings-menus" data-earth-only role="group" aria-label="Additional settings">
           <button
             id="btn-env-settings" data-tip="Atmosphere, clouds, place names, auto-spin"
             class="settings-menu-trigger"
@@ -301,7 +304,7 @@ export function renderAppShell() {
         </div>
       </section>
 
-      <section class="locations-section">
+      <section class="locations-section" data-earth-only>
         <h3>Featured Explorations</h3>
         <div id="locations" class="locations-grid">
           <!-- Buttons injected here -->
@@ -334,6 +337,10 @@ export function renderAppShell() {
               <span>Clouds</span>
               <sl-switch id="clouds-toggle"></sl-switch>
             </div>
+            <div class="control-row" data-tip="Northern and southern lights, where NOAA forecasts them">
+              <span>Aurora</span>
+              <sl-switch id="aurora-toggle"></sl-switch>
+            </div>
             <div class="control-row" data-tip="Turn the globe slowly by itself">
               <span>Auto-spin</span>
               <sl-switch id="spin-toggle"></sl-switch>
@@ -360,9 +367,13 @@ export function renderAppShell() {
               <span>3D Buildings</span>
               <sl-switch id="buildings-toggle"></sl-switch>
             </div>
+            <div class="control-row" data-tip="3D trees close to the ground: forests, and trees mapped in OpenStreetMap">
+              <span>3D Trees (test)</span>
+              <sl-switch id="trees-toggle"></sl-switch>
+            </div>
             <p class="control-hint">Photorealistic mesh in major cities (Google) plus OpenStreetMap footprints elsewhere.</p>
             <div class="control-row" id="water-row">
-              <span>3D Water Mask</span>
+              <span>Animated water</span>
               <sl-switch id="water-toggle"></sl-switch>
             </div>
           </div>
