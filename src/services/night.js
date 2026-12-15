@@ -1,4 +1,5 @@
 import { SATELLITE_SOURCE_ID } from '../config/sources.js';
+import * as Cesium from 'cesium';
 
 const CITY_LIGHTS_SOURCE_ID = 'gibs-city-lights';
 const CITY_LIGHTS_LAYER_ID = 'gibs-city-lights-layer';
@@ -10,10 +11,25 @@ let protocolRegistered = false;
 let lastBucket = null;
 
 export function applyLighting(ctx) {
-  const { map, state } = ctx;
-  if (!map) {
+  const { map, state, viewer } = ctx;
+
+  // Cesium: use clock + globe lighting for a realistic terminator.
+  if (ctx.renderer === 'cesium' && viewer) {
+    try {
+      // Use Cesium's physically-based sun lighting on the WGS84 ellipsoid.
+      viewer.scene.globe.enableLighting = state.currentView !== 'dark'; // the dark map is readable everywhere
+
+      // The Sun where it really is now, or twelve hours away to swap day and night.
+      const now = Cesium.JulianDate.now();
+      viewer.clock.currentTime =
+        state.lighting === 'night' ? Cesium.JulianDate.addHours(now, 12, new Cesium.JulianDate()) : now;
+      viewer.clock.multiplier = 1;
+      viewer.clock.shouldAnimate = Boolean(state.realtimeLightingEnabled); // off: the Sun stands still
+    } catch {}
     return;
   }
+
+  if (!map) return;
 
   const zoom = map.getZoom();
   const orbital = zoom <= 5.2;

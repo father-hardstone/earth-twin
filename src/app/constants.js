@@ -6,7 +6,7 @@ export const FEATURED_LOCATIONS = [
     note: 'Dense vertical street canyons',
     center: [-73.9857, 40.7484],
     zoom: 16.4,
-    pitch: 72,
+    pitch: 50,
     bearing: 18
   },
   {
@@ -15,7 +15,7 @@ export const FEATURED_LOCATIONS = [
     note: 'Ultra-dense urban fabric',
     center: [139.7014, 35.6595],
     zoom: 16.1,
-    pitch: 70,
+    pitch: 49,
     bearing: -32
   },
   {
@@ -24,7 +24,7 @@ export const FEATURED_LOCATIONS = [
     note: 'Street grid + mid-rise blocks',
     center: [2.2945, 48.8584],
     zoom: 15.8,
-    pitch: 68,
+    pitch: 48,
     bearing: -20
   },
   {
@@ -33,7 +33,7 @@ export const FEATURED_LOCATIONS = [
     note: 'Coastal city-scale fly-in',
     center: [67.0283, 24.8138],
     zoom: 15.2,
-    pitch: 64,
+    pitch: 45,
     bearing: 14
   },
   {
@@ -42,7 +42,7 @@ export const FEATURED_LOCATIONS = [
     note: 'Terrain + dense city edge',
     center: [-43.2105, -22.9519],
     zoom: 14.8,
-    pitch: 72,
+    pitch: 50,
     bearing: 42
   },
   {
@@ -51,7 +51,7 @@ export const FEATURED_LOCATIONS = [
     note: 'Waterfront skyline approach',
     center: [151.2152, -33.8568],
     zoom: 15.7,
-    pitch: 70,
+    pitch: 49,
     bearing: -36
   },
   {

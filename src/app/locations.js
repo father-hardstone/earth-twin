@@ -1,31 +1,11 @@
 import { FEATURED_LOCATIONS } from './constants.js';
 import { removePopup } from './popups.js';
 
-export function renderLocationButtons(ctx) {
-  const { elements } = ctx;
-  FEATURED_LOCATIONS.forEach((location) => {
-    const btn = document.createElement('sl-button');
-    btn.className = 'location-card-btn';
-    btn.dataset.locationId = location.id;
-    
-    // We use a div inside the sl-button for custom multi-line content
-    const content = document.createElement('div');
-    content.className = 'btn-content';
-    
-    const title = document.createElement('strong');
-    title.textContent = location.title;
-    
-    const note = document.createElement('span');
-    note.textContent = location.note;
-    
-    content.append(title, note);
-    btn.append(content);
-    elements.locations.append(btn);
-  });
-}
-
 export function addLocationMarker(ctx, location) {
   const { map, maplibregl } = ctx;
+  if (!map || !maplibregl || typeof maplibregl.Marker !== 'function') {
+    return null;
+  }
   const markerElement = document.createElement('button');
   markerElement.type = 'button';
   markerElement.className = 'city-marker';
@@ -54,10 +34,7 @@ export function flyToLocation(ctx, location) {
     center: location.center,
     zoom: location.zoom,
     pitch: location.pitch,
-    bearing: location.bearing,
-    speed: 0.7,
-    curve: 1.2,
-    essential: true
+    bearing: location.bearing
   });
 }
 
