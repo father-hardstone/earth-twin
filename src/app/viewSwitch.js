@@ -16,6 +16,18 @@ export async function switchView(ctx, view) {
     return;
   }
 
+  // Cesium renderer: no style bundles; just update state and re-apply scene toggles.
+  if (ctx.renderer === 'cesium' || !map || typeof map.setStyle !== 'function') {
+    state.currentView = view;
+    try {
+      syncViewState(ctx);
+      applyCommonScene(ctx);
+      setOverlayVisibility(ctx, state.labelsVisible);
+      syncToggleState(ctx);
+    } catch (e) {}
+    return;
+  }
+
   state.currentView = view;
   syncViewState(ctx);
   elements.status.classList.remove('is-hidden');

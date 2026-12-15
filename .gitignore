@@ -1,0 +1,13 @@
+node_modules
+dist
+.env
+.npm-cache
+.gemini
+*.log
+
+.claude/
+.vite
+*.local
+
+# Unused 151 MB star map (over GitHub size limit)
+src/assets/images/starmap_2.png

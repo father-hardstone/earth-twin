@@ -1,4 +1,3 @@
-import type { Marker } from 'maplibre-gl';
 import { createAppState } from './state';
 import { getDomRefs } from './dom';
 
@@ -7,8 +6,21 @@ export type AppContext = {
   elements: ReturnType<typeof getDomRefs>;
   maplibregl: any;
   map: any;
-  locationMarkers: Marker[];
-  atmosphereOverlayUnsub?: (() => void) | null;
+  viewer?: any;
+  renderer?: 'maplibre' | 'cesium';
+  setCartographyVisible?: ((visible: boolean) => void) | null;
+  locateMoon?: (() => boolean) | null;
+  showEarthMoon?: (() => boolean) | null;
+  tileCache?: { stats: () => Promise<any>; clear: () => Promise<any> } | null;
+  landOnSurface?: (() => Promise<string>) | null;
+  flyToSunEvent?: (() => Promise<string>) | null;
+  toggleMoonMarker?: (() => boolean) | null;
+  steering?: any;
+  trees?: { setVisible: (on: boolean) => void; destroy: () => void } | null;
+  aurora?: { setVisible: (on: boolean) => void; destroy: () => void } | null;
+  flyToAurora?: (() => Promise<string>) | null;
+  capture?: (longSide: number, sharpMap?: boolean) => Promise<{ blob: Blob; width: number; height: number }>;
+  locationMarkers: any[];
 };
 
 /**
@@ -21,7 +33,14 @@ export function createAppContext(): AppContext {
     elements: getDomRefs(),
     maplibregl: null,
     map: null,
-    locationMarkers: [],
-    atmosphereOverlayUnsub: null
+    viewer: null,
+    renderer: undefined,
+    setCartographyVisible: null,
+    locateMoon: null,
+    showEarthMoon: null,
+    landOnSurface: null,
+    flyToSunEvent: null,
+    toggleMoonMarker: null,
+    locationMarkers: []
   };
 }

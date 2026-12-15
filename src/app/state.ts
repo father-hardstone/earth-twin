@@ -6,23 +6,31 @@ export type AppState = {
   lighting: 'day' | 'night';
   realtimeLightingEnabled: boolean;
   terrainEnabled: boolean;
+  buildingsEnabled: boolean;
+  waterMaskEnabled: boolean;
   terrainExaggeration: number;
   labelsVisible: boolean;
   autoSpin: boolean;
   cloudsEnabled: boolean;
+  treesEnabled: boolean;
+  auroraEnabled: boolean;
   cloudsAnimating: boolean;
   cloudsOpacity: number;
   cloudsTimer: number | null;
   cloudsTime: number | null;
   atmosphereEnabled: boolean;
   interacting: boolean;
-  spinTimeout: number | null;
+  stopSpin: (() => void) | null;
   pendingTerrainUpdateRaf: number | null;
   pendingPitchUpdateRaf: number | null;
   overlayLayerIds: string[];
   inspectableLayerIds: string[];
   supportsCartographyToggle: boolean;
+  isFlipping: boolean;
   popup: unknown;
+  fov: number;
+  lastCameraZoom: number | null;
+  height: number | null;
 };
 
 export function createAppState(): AppState {
@@ -30,25 +38,32 @@ export function createAppState(): AppState {
     currentView: VIEW.SATELLITE,
     projection: 'globe',
     lighting: 'day',
-    realtimeLightingEnabled: false,
-    terrainEnabled: false,
+    realtimeLightingEnabled: true,
+    terrainEnabled: true,
+    buildingsEnabled: true,
+    waterMaskEnabled: true,
     terrainExaggeration: 1.15,
     labelsVisible: false,
     autoSpin: false,
-    cloudsEnabled: false,
+    cloudsEnabled: true,
+    treesEnabled: true,
+    auroraEnabled: true,
     cloudsAnimating: true,
     cloudsOpacity: 0.95,
     cloudsTimer: null,
     cloudsTime: null,
     atmosphereEnabled: true,
     interacting: false,
-    spinTimeout: null,
+    stopSpin: null,
     pendingTerrainUpdateRaf: null,
     pendingPitchUpdateRaf: null,
     overlayLayerIds: [],
     inspectableLayerIds: [],
     supportsCartographyToggle: true,
-    popup: null
+    isFlipping: false,
+    popup: null,
+    fov: 60,
+    lastCameraZoom: null,
+    height: null
   };
 }
-

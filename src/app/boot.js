@@ -1,27 +1,22 @@
-import { createFallbackStyleBundle, createStyleBundle } from '../services/styleBundle.js';
 import { createAppContext } from './context';
 import { FEATURED_LOCATIONS } from './constants.js';
-import { updateHud } from './hud.js';
-import { updateTerrainForZoom } from './terrain.js';
 import { scheduleSpin } from './spin.js';
-import { addLocationMarker, renderLocationButtons } from './locations.js';
+import { addLocationMarker } from './locations.js';
 import { applyCommonScene, enforceOrientationConstraints, setOverlayVisibility } from './scene.js';
 import { bindUi } from './uiBindings.js';
 import { registerMapEvents } from './mapEvents.js';
-import { enableRtlText } from '../services/rtl.js';
 import { initRouter } from './router.js';
 import { initAuroraEffect } from './aurora.js';
-import { TileManager } from '../tiles/tileManager';
-import { registerTileMgrProtocol } from '../tiles/maplibreProtocol';
-import { computePrefetchKeysForView } from '../tiles/prefetch';
 import { applyInteractionWeight } from './interactionWeight.js';
+import { initCesiumGlobe } from './cesiumGlobe.js';
+import { registerTileCache } from './tileCache.js';
 
 const DEFAULT_LANDING_VIEW = {
-  zoom: 15.8,
+  zoom: 2.0,
   lat: 48.8584,
   lng: 2.2945,
-  bearing: -20,
-  pitch: 68
+  bearing: 0,
+  pitch: 0
 };
 
 function clamp(value, min, max) {
@@ -38,7 +33,8 @@ function ensureValidMapHash() {
     window.history.replaceState({}, '', `${window.location.pathname}${window.location.search}${safeHash}`);
   };
 
-  if (!hash) {
+  const OLD_DEFAULT = '2/48.8584/2.2945/-20/0';
+  if (!hash || hash === OLD_DEFAULT) {
     applyDefault();
     return;
   }
@@ -75,11 +71,32 @@ function ensureValidMapHash() {
     bearing,
     -180,
     180
-  )}/${clamp(pitch, 0, 85)}`;
+  )}/${clamp(pitch, 0, 89.99)}`;
 
   if (safeHash !== raw) {
     window.history.replaceState({}, '', `${window.location.pathname}${window.location.search}${safeHash}`);
   }
+}
+
+function readViewFromHash() {
+  const raw = window.location.hash || '';
+  const hash = raw.startsWith('#') ? raw.slice(1) : raw;
+  const parts = hash.split('/').filter(Boolean);
+  if (parts.length < 3) return { ...DEFAULT_LANDING_VIEW };
+
+  const zoom = Number(parts[0]);
+  const lat = Number(parts[1]);
+  const lng = Number(parts[2]);
+  const bearing = parts.length >= 4 ? Number(parts[3]) : DEFAULT_LANDING_VIEW.bearing;
+  const pitch = parts.length >= 5 ? Number(parts[4]) : DEFAULT_LANDING_VIEW.pitch;
+
+  return {
+    zoom: Number.isFinite(zoom) ? clamp(zoom, 0.8, 18.8) : DEFAULT_LANDING_VIEW.zoom,
+    lat: Number.isFinite(lat) ? clamp(lat, -90, 90) : DEFAULT_LANDING_VIEW.lat,
+    lng: Number.isFinite(lng) ? clamp(lng, -180, 180) : DEFAULT_LANDING_VIEW.lng,
+    bearing: Number.isFinite(bearing) ? clamp(bearing, -180, 180) : DEFAULT_LANDING_VIEW.bearing,
+    pitch: Number.isFinite(pitch) ? clamp(pitch, 0, 89.99) : DEFAULT_LANDING_VIEW.pitch
+  };
 }
 
 export async function boot() {
@@ -87,210 +104,74 @@ export async function boot() {
   const { state, elements } = ctx;
 
   initAuroraEffect();
-  renderLocationButtons(ctx);
   elements.status.textContent = 'Loading 3D renderer...';
 
   const loaderEl = document.querySelector('#initial-loader');
   const hideLoader = (message) => {
     if (loaderEl && !loaderEl.classList.contains('is-hidden')) {
       loaderEl.classList.add('is-hidden');
-      if (message) elements.status.textContent = message;
-      window.setTimeout(() => elements.status.classList.add('is-hidden'), 1800);
+      elements.status.textContent = message || 'Ready';
     }
   };
 
-  // Bind navigation/UI immediately so landing buttons work while MapLibre loads.
   const router = initRouter(ctx);
   bindUi(ctx, router);
 
-  // MapLibre's built-in hash parser throws if it encounters invalid values.
-  // Normalize the hash (or inject a default landing view) before map init.
   ensureValidMapHash();
 
-  const maplibreModule = await import('maplibre-gl');
-  ctx.maplibregl = maplibreModule.default;
-  enableRtlText(ctx.maplibregl);
-
-  // Tile manager: non-blocking protocol + caches + prefetch.
-  const tileManager = new TileManager({ memoryMaxBytes: 128 * 1024 * 1024, maxFetchConcurrency: 12 });
-  registerTileMgrProtocol(ctx.maplibregl, tileManager);
-
-  // Pre-seed z0–z3 (85 tiles) so the globe always has base imagery.
-  tileManager.preseedBaseZooms(3);
+  // Cesium does not use MapLibre style bundles; keep overlay lists empty.
+  state.overlayLayerIds = [];
+  state.inspectableLayerIds = [];
+  state.supportsCartographyToggle = true;
 
   elements.status.textContent = 'Loading Twin Earth...';
-  let styleBundle;
-  try {
-    styleBundle = await Promise.race([
-      createStyleBundle(state.currentView, state.labelsVisible),
-      new Promise((resolve) => {
-        window.setTimeout(() => resolve(createFallbackStyleBundle()), 6500);
-      })
-    ]);
-  } catch (error) {
-    console.warn('Style bundle failed to load, using fallback style:', error);
-    styleBundle = createFallbackStyleBundle();
-  }
 
-  state.overlayLayerIds = styleBundle.overlayLayerIds;
-  state.inspectableLayerIds = styleBundle.inspectableLayerIds;
-  state.supportsCartographyToggle = styleBundle.supportsCartographyToggle;
-  if (styleBundle.statusMessage) {
-    elements.status.textContent = styleBundle.statusMessage;
-  }
-
-  // Ensure the map container has a measurable size before initializing MapLibre.
-  // Some browsers/GPUs crash inside MapLibre when initialized at 0x0.
   await new Promise(requestAnimationFrame);
   const mapEl = document.getElementById('map');
-  if (!mapEl) {
-    throw new Error('Missing #map element');
-  }
+  if (!mapEl) throw new Error('Missing #map element');
+
   if (mapEl.clientWidth === 0 || mapEl.clientHeight === 0) {
     mapEl.style.width = '100vw';
     mapEl.style.height = '100vh';
   }
 
-  // Sync initial scene state from UI defaults before creating the map.
-  // (Prevents mismatches like "toggle says globe" while map starts in mercator.)
-  // We check both .checked property and the 'checked' attribute for Web Components.
   try {
-    if (elements.projToggle) {
-      state.projection = (elements.projToggle.checked || elements.projToggle.hasAttribute('checked')) ? 'globe' : 'flat';
-    }
+    state.projection = 'globe';
     if (elements.atmosToggle) {
-      state.atmosphereEnabled = (elements.atmosToggle.checked || elements.atmosToggle.hasAttribute('checked'));
+      state.atmosphereEnabled = elements.atmosToggle.checked || elements.atmosToggle.hasAttribute('checked');
     }
   } catch (e) {}
 
-  // Hard rule: camera pitch always starts at 0deg on load.
-  const initialPitch = 0;
-  try {
-    if (elements.pitchRange) elements.pitchRange.value = 0;
-    if (elements.pitchValue) elements.pitchValue.textContent = '0 deg';
-  } catch (e) {}
+  const initialView = readViewFromHash();
+  // Tile cache (service worker): never blocks start-up; the globe works the same without it.
+  registerTileCache().then((cache) => { ctx.tileCache = cache; }).catch(() => {});
+  await initCesiumGlobe(ctx, mapEl, initialView);
+  const { map } = ctx;
 
-  ctx.map = new ctx.maplibregl.Map({
-    container: 'map',
-    style: styleBundle.style,
-    projection: { type: state.projection === 'flat' ? 'mercator' : 'globe' },
-    center: [DEFAULT_LANDING_VIEW.lng, DEFAULT_LANDING_VIEW.lat],
-    zoom: DEFAULT_LANDING_VIEW.zoom,
-    pitch: 0,
-    bearing: 0,
-    minZoom: 0.8,
-    maxZoom: 18.8,
-    hash: true,
-    antialias: true,
-    // Higher pixel ratio makes the globe edge much smoother (less jagged),
-    // at the cost of more GPU work. We clamp to avoid blowing up low-end GPUs.
-    pixelRatio: Math.min(2.5, Math.max(2, window.devicePixelRatio || 1)),
-    // Enables continuous left/right panning in flat (mercator) projection.
-    // Globe projection ignores this setting.
-    renderWorldCopies: true,
-    maxPitch: 85,
-    cancelPendingTileRequestsWhileZooming: true,
-    // Add alpha channel support if possible (though mostly handled by container)
-    transformRequest: (url) => ({ url })
-  });
-
-  const { map, maplibregl } = ctx;
-
-  // Sync state to UI now that map is created.
-  if (ctx.syncUiToState) {
-    ctx.syncUiToState();
-  }
-
+  if (ctx.syncUiToState) ctx.syncUiToState();
 
   applyInteractionWeight(ctx);
 
-  // Hide loader as soon as we render the first frame (best UX signal).
+  // Cesium continuously renders; treat first render as "ready".
   map.once('render', () => hideLoader());
-  // Also hide on full load/idle.
-  map.once('load', () => hideLoader());
-  map.once('idle', () => hideLoader());
-
-  // Fail-safe: only hide after a long stall; no noisy warning.
+  window.setTimeout(() => hideLoader(), 4000);
   window.setTimeout(() => hideLoader('Twin Earth is ready.'), 30000);
-
-  tileManager.setOnTileUpdated(() => {
-    // Ask MapLibre to repaint; combined with raster fade this blends updates.
-    try {
-      map.triggerRepaint();
-    } catch (e) {}
-  });
-
-  map.on('error', (event) => {
-    try {
-      const details = {
-        sourceId: event?.sourceId,
-        tile: event?.tile,
-        err: event?.error ?? event
-      };
-      console.warn('MapLibre error:', details);
-      elements.status.textContent = 'Map error: check network / style endpoints.';
-      const loader = document.querySelector('#initial-loader');
-      if (loader) loader.classList.add('is-hidden');
-    } catch (e) {}
-  });
-
-  map.addControl(
-    new maplibregl.NavigationControl({
-      showCompass: true,
-      showZoom: true,
-      visualizePitch: true
-    }),
-    'top-right'
-  );
-  map.addControl(new maplibregl.FullscreenControl(), 'top-right');
-  map.addControl(
-    new maplibregl.ScaleControl({
-      maxWidth: 120,
-      unit: 'metric'
-    }),
-    'bottom-right'
-  );
 
   registerMapEvents(ctx);
 
-  // Prefetch on motion; does not block rendering.
-  const schedulePrefetch = (() => {
-    let t = 0;
-    return () => {
-      window.clearTimeout(t);
-      t = window.setTimeout(() => {
-        try {
-          const keys = computePrefetchKeysForView(map, { padTiles: 1 });
-          tileManager.prefetch(keys);
-        } catch (e) {}
-      }, 120);
-    };
-  })();
-  map.on('moveend', schedulePrefetch);
-  map.on('zoomend', schedulePrefetch);
-
-  map.on('load', () => {
+  try {
     applyCommonScene(ctx);
     enforceOrientationConstraints(ctx);
+  } catch (e) {}
 
+  // Location markers are MapLibre-only; keep buttons and flyTo.
+  try {
     FEATURED_LOCATIONS.forEach((location) => addLocationMarker(ctx, location));
-    setOverlayVisibility(ctx, state.labelsVisible); // Ensure initial visibility matches state
+  } catch (e) {}
 
-    elements.status.textContent =
-      styleBundle.statusMessage ?? 'Twin Earth is ready.';
+  try {
+    setOverlayVisibility(ctx, state.labelsVisible);
+  } catch (e) {}
 
-    // Hide initial loader if it exists
-    const loader = document.querySelector('#initial-loader');
-    if (loader) loader.classList.add('is-hidden');
-
-    window.setTimeout(() => {
-      elements.status.classList.add('is-hidden');
-    }, 1800);
-
-    updateHud(ctx);
-    updateTerrainForZoom(ctx);
-    scheduleSpin(ctx);
-
-    schedulePrefetch();
-  });
+  scheduleSpin(ctx);
 }

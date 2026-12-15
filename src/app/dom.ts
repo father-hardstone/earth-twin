@@ -10,22 +10,44 @@ function req<T extends Element>(selector: string): T {
 
 export type DomRefs = {
   status: HTMLElement;
-  zoomLabel: HTMLElement;
-  zoomValue: HTMLElement;
-  coordsValue: HTMLElement;
-  terrainRange: SlRange;
-  terrainValue: HTMLElement;
-  pitchRange: SlRange;
-  pitchValue: HTMLElement;
+  zoomValue: HTMLInputElement;
+  pitchValue: HTMLInputElement;
+  fovValue: HTMLInputElement;
+  coordsDms: HTMLElement;
+  heightValue: HTMLElement;
+  
+  inputLat: HTMLInputElement;
+  inputLng: HTMLInputElement;
+  inputPlace: HTMLInputElement;
+  btnPinLocation: HTMLButtonElement;
+  btnGoCoords: HTMLButtonElement;
+  
+  btnResetZoom: HTMLButtonElement;
+  btnResetPitch: HTMLButtonElement;
+  btnResetFov: HTMLButtonElement;
+  btnZoomDec: HTMLButtonElement;
+  btnZoomInc: HTMLButtonElement;
+  btnPitchDec: HTMLButtonElement;
+  btnPitchInc: HTMLButtonElement;
+  btnFovDec: HTMLButtonElement;
+  btnFovInc: HTMLButtonElement;
 
-  labelsToggle: SlSwitch;
+  zoomRange: SlRange;
+  pitchRange: SlRange;
+  fovRange: SlRange;
+
   cloudsToggle: SlSwitch;
   atmosToggle: SlSwitch;
+  labelsToggle: SlSwitch;
   spinToggle: SlSwitch;
   viewDark: SlSwitch;
-  projToggle: SlSwitch;
   lightToggle: SlSwitch;
   lightRealtime: SlSwitch;
+  terrainToggle: SlSwitch;
+  buildingsToggle: SlSwitch;
+  treesToggle: SlSwitch;
+  auroraToggle: SlSwitch;
+  waterToggle: SlSwitch;
 
   sidePanel: HTMLElement;
   toggleControls: HTMLButtonElement;
@@ -35,31 +57,67 @@ export type DomRefs = {
   goToMapHeroBtn: HTMLButtonElement;
   goToMapNavBtn: HTMLButtonElement;
   backToLandingBtn: HTMLElement;
-  btnGeolocation: SlButton;
-  dayNightContainer: HTMLElement;
+  btnCapture: HTMLButtonElement;
+  btnMoon: HTMLButtonElement;
+  btnSunFly: HTMLButtonElement;
+  btnEarthHome: HTMLButtonElement;
+  btnEarthMoon: HTMLButtonElement;
+  btnLand: HTMLButtonElement;
+  btnSunEvent: HTMLButtonElement;
+  btnAurora: HTMLButtonElement;
+  btnMoonMarker: HTMLButtonElement;
+  btnZoomIn: HTMLButtonElement;
+  btnZoomOut: HTMLButtonElement;
+  btnResetNorth: HTMLButtonElement;
+  btnFullscreen: HTMLButtonElement;
+  compass3d: HTMLElement;
+  compass3dModel: HTMLElement;
 
   locations: HTMLElement;
+  fpsMonitor: HTMLElement;
 };
 
 export function getDomRefs(): DomRefs {
   return {
     status: req('#status'),
-    zoomLabel: req('#zoom-label'),
     zoomValue: req('#zoom-value'),
-    coordsValue: req('#coords-value'),
-    terrainRange: req('#terrain-range'),
-    terrainValue: req('#terrain-value'),
-    pitchRange: req('#pitch-range'),
     pitchValue: req('#pitch-value'),
+    fovValue: req('#fov-value'),
+    coordsDms: req('#coords-dms'),
+    heightValue: req('#height-value'),
 
-    labelsToggle: req('#labels-toggle'),
+    inputLat: req('#input-lat'),
+    inputLng: req('#input-lng'),
+    inputPlace: req('#input-place'),
+    btnPinLocation: req('#btn-pin-location'),
+    btnGoCoords: req('#btn-go-coords'),
+
+    btnResetZoom: req('#btn-reset-zoom'),
+    btnResetPitch: req('#btn-reset-pitch'),
+    btnResetFov: req('#btn-reset-fov'),
+    btnZoomDec: req('#btn-zoom-dec'),
+    btnZoomInc: req('#btn-zoom-inc'),
+    btnPitchDec: req('#btn-pitch-dec'),
+    btnPitchInc: req('#btn-pitch-inc'),
+    btnFovDec: req('#btn-fov-dec'),
+    btnFovInc: req('#btn-fov-inc'),
+
+    zoomRange: req('#zoom-range'),
+    pitchRange: req('#pitch-range'),
+    fovRange: req('#fov-range'),
+
     cloudsToggle: req('#clouds-toggle'),
     atmosToggle: req('#atmos-toggle'),
+    labelsToggle: req('#labels-toggle'),
     spinToggle: req('#spin-toggle'),
     viewDark: req('#view-dark'),
-    projToggle: req('#proj-toggle'),
     lightToggle: req('#light-toggle'),
     lightRealtime: req('#light-realtime'),
+    terrainToggle: req('#terrain-toggle'),
+    buildingsToggle: req('#buildings-toggle'),
+    treesToggle: req('#trees-toggle'),
+    auroraToggle: req('#aurora-toggle'),
+    waterToggle: req('#water-toggle'),
 
     sidePanel: req('#side-panel'),
     toggleControls: req('#toggle-controls'),
@@ -69,10 +127,23 @@ export function getDomRefs(): DomRefs {
     goToMapHeroBtn: req('#go-to-map-hero'),
     goToMapNavBtn: req('#go-to-map-nav'),
     backToLandingBtn: req('#back-to-landing'),
-    btnGeolocation: req('#btn-geolocation'),
-    dayNightContainer: req('#day-night-container'),
+    btnCapture: req('#btn-capture'),
+    btnMoon: req('#btn-moon'),
+    btnSunFly: req('#btn-sun-fly'),
+    btnEarthHome: req('#btn-earth-home'),
+    btnEarthMoon: req('#btn-earth-moon'),
+    btnLand: req('#btn-land'),
+    btnSunEvent: req('#btn-sun-event'),
+    btnAurora: req('#btn-aurora'),
+    btnMoonMarker: req('#btn-moon-marker'),
+    btnZoomIn: req('#btn-zoom-in'),
+    btnZoomOut: req('#btn-zoom-out'),
+    btnResetNorth: req('#btn-reset-north'),
+    btnFullscreen: req('#btn-fullscreen'),
+    compass3d: req('#compass-3d'),
+    compass3dModel: req('#compass-3d-model'),
 
-    locations: req('#locations')
+    locations: req('#locations'),
+    fpsMonitor: req('#fps-monitor')
   };
 }
-

@@ -1,4 +1,5 @@
 import { SATELLITE_SOURCE_ID } from '../config/sources.js';
+import * as Cesium from 'cesium';
 
 const CITY_LIGHTS_SOURCE_ID = 'gibs-city-lights';
 const CITY_LIGHTS_LAYER_ID = 'gibs-city-lights-layer';
@@ -10,10 +11,25 @@ let protocolRegistered = false;
 let lastBucket = null;
 
 export function applyLighting(ctx) {
-  const { map, state } = ctx;
-  if (!map) {
+  const { map, state, viewer } = ctx;
+
+  // Cesium: use clock + globe lighting for a realistic terminator.
+  if (ctx.renderer === 'cesium' && viewer) {
+    try {
+      // Use Cesium's physically-based sun lighting on the WGS84 ellipsoid.
+      viewer.scene.globe.enableLighting = state.currentView !== 'dark'; // the dark map is readable everywhere
+
+      // The Sun where it really is now, or twelve hours away to swap day and night.
+      const now = Cesium.JulianDate.now();
+      viewer.clock.currentTime =
+        state.lighting === 'night' ? Cesium.JulianDate.addHours(now, 12, new Cesium.JulianDate()) : now;
+      viewer.clock.multiplier = 1;
+      viewer.clock.shouldAnimate = Boolean(state.realtimeLightingEnabled); // off: the Sun stands still
+    } catch {}
     return;
   }
+
+  if (!map) return;
 
   const zoom = map.getZoom();
   const orbital = zoom <= 5.2;
@@ -157,7 +173,8 @@ function registerProtocols(ctx) {
       'https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/VIIRS_CityLights_2012/default//GoogleMapsCompatible_Level8/' +
       `${z}/${y}/${x}.jpg`;
 
-    const response = await fetch(realUrl, { signal: abortController.signal });
+    const signal = abortController?.signal ?? new AbortController().signal;
+    const response = await fetch(realUrl, { signal });
     if (!response.ok) {
       throw new Error(`GIBS lights tile error: ${response.status}`);
     }
@@ -282,7 +299,7 @@ function rad2deg(r) {
   return (r * 180) / Math.PI;
 }
 
-function getSubsolarPoint(date) {
+export function getSubsolarPoint(date) {
   // Approximate solar position (good enough for a visually accurate terminator).
   const jd = toJulianDay(date);
   const T = (jd - 2451545.0) / 36525.0;
