@@ -9,6 +9,11 @@ import { AREA_ZOOM, createOsmTrees } from './osmTrees.js';
  * inside it stay clear. City, park and street trees are too small for that map and come from OpenStreetMap, tree by
  * tree (osmTrees.js). Each tree takes its colour from the photo under it. They are drawn by instancing:
  * a few small meshes, repeated by the graphics card once per tree.
+ *
+ * Near the camera (cells, ~450 m) every tree is planted with the detailed shapes and shadows; farther out, out to
+ * FAR_RANGE_M, one region of sparser forest with the simple shapes: planted at once wherever a coarse land cover image
+ * says trees, then trimmed on the graphics card by a sharp one (a few requests for the whole region). The two
+ * cross-fade, so the forest has no edge.
  */
 const LAND_COVER =
   'https://ic.imagery1.arcgis.com/arcgis/rest/services/Sentinel2_10m_LandCover/ImageServer/exportImage';
@@ -21,6 +26,21 @@ const RANGE_M = 800; // trees shrink away towards this distance from the camera
 const BUILD_RADIUS_M = 600;
 const NEAR_M = 350; // cells closer than this get the detailed tree and ground shadows
 const MAX_CELLS = 48;
+const NEAR_PARALLEL = 3; // cells planted at the same time
+// The far forest: one region around the camera (~20 km square), planted at once from a coarse land cover image, then
+// trimmed on the graphics card by a sharp one. Sparser trees with the simple shapes; they grow in where the near trees
+// shrink away, out to FAR_RANGE_M. A new region is planted (and swapped in) after the camera has moved RECENTRE_M.
+const FAR_RANGE_M = 10000;
+const FULL_DENSITY_M = 4000; // beyond this, fewer trees with wider crowns (same canopy, a fraction of the trees)
+const REGION_HALF_M = FAR_RANGE_M;
+const RECENTRE_M = 3000;
+const FAR_SPACING_M = 14;
+const FAR_APPEAR_BELOW_M = 3000; // camera height above ground; they start to grow in 400 m higher
+const COARSE_PX = 512; // ~39 m a pixel: where to plant, at once
+const SHARP_PX = 2048; // ~10 m a pixel (the map's own): which of those to keep
+const REGION_HEIGHTS = 129; // terrain grid over the region (~155 m)
+const REGION_CHUNKS = 6; // 6 x 6 chunks, each its own buffer (small uploads, culled separately)
+const PHOTO_ZOOM_FAR = 12; // colour for the far trees (~30 m a pixel; usually cached)
 const HEIGHT_GRID = 33;
 const MERC = 20037508.342789244;
 const STRIDE = 9; // floats per tree: x y z, radius height seed, r g b
@@ -159,7 +179,10 @@ const VERTEX = `
   in vec3 tint;       // colour of the photo at the foot
   in vec3 norm;       // direction the vertex is lit from, unit mesh
   uniform float u_appear;
+  uniform vec4 u_fade;  // grow in between x and y metres away, shrink away between z and w
   uniform vec3 u_sunLocal;
+  uniform sampler2D u_mask; // far trees: the sharp land cover of their region (red = trees), applied once it arrives
+  uniform vec3 u_maskBox;   // x: on (0/1), y, z: the region's half width east and north (m), centred on the frame
   out vec3 v_local;
   out vec3 v_normal;
   out vec3 v_tint;
@@ -176,7 +199,15 @@ const VERTEX = `
     float part = shape.w;
     float seed = size.z;
     float dist = length((czm_modelView * vec4(place, 1.0)).xyz);
-    float grow = u_appear * (1.0 - smoothstep(${(RANGE_M * 0.7).toFixed(1)}, ${RANGE_M.toFixed(1)}, dist));
+    // Fading in and out with distance thins the forest rather than shrinking it: every tree keeps its full size and
+    // drops out at its own point in the band (shrinking made the far forest look stunted toward the horizon).
+    float keep = smoothstep(u_fade.x, u_fade.y, dist) * (1.0 - smoothstep(u_fade.z, u_fade.w, dist));
+    float grow = u_appear * step(fract(seed * 13.37 + 0.31), keep);
+    if (u_maskBox.x > 0.5) {
+      // Planted from the coarse map; the sharp one takes away those standing on roads, fields, water, clearings.
+      vec2 uv = vec2(place.x / (2.0 * u_maskBox.y) + 0.5, 0.5 - place.y / (2.0 * u_maskBox.z));
+      grow *= step(0.5, textureLod(u_mask, uv, 0.0).r);
+    }
     vec3 p = shape.xyz;
     vec3 n;
     if (part > 2.5) {
@@ -279,10 +310,17 @@ export function createTreeLayer(viewer, { enabled = true } = {}) {
   const context = scene.context;
   const cells = new Map(); // "x/y" -> { state, commands..., used }
   let on = enabled;
-  let building = false;
+  let building = 0; // cells being planted now
+  const pending = new Set(); // their keys
   let shared = null;
   let visible = [];
   let appearHeight = 0;
+  let farAppearHeight = 0;
+  const NEAR_FADE = new Cesium.Cartesian4(-2, -1, RANGE_M * 0.7, RANGE_M);
+  const FAR_FADE = new Cesium.Cartesian4(RANGE_M * 0.7, RANGE_M, FAR_RANGE_M * 0.6, FAR_RANGE_M); // thin out gently
+  const NO_MASK = new Cesium.Cartesian3(0, 1, 1);
+  let region = null; // the far forest around the camera (drawn)
+  let nextRegion = null; // the one being planted to replace it
   const osm = createOsmTrees();
   const osmArea = (cx, cy) => osm.area(cx >> (CELL_ZOOM - AREA_ZOOM), cy >> (CELL_ZOOM - AREA_ZOOM));
 
@@ -346,8 +384,11 @@ export function createTreeLayer(viewer, { enabled = true } = {}) {
       renderState: blended ? shared.blended : shared.solid,
       pass: Cesium.Pass.OPAQUE,
       uniformMap: {
-        u_appear: () => cell.appear * appearHeight,
-        u_sunLocal: () => cell.sun
+        u_appear: () => cell.appear * (cell.region ? farAppearHeight : appearHeight),
+        u_fade: () => (cell.region ? FAR_FADE : NEAR_FADE),
+        u_sunLocal: () => cell.sun,
+        u_mask: () => cell.region?.mask ?? context.defaultTexture,
+        u_maskBox: () => (cell.region?.mask ? cell.region.maskBox : NO_MASK)
       }
     });
   };
@@ -376,14 +417,14 @@ export function createTreeLayer(viewer, { enabled = true } = {}) {
    * height of what it draws costs about 3 ms a point, a stutter for every cell; this is about 2 ms for the whole cell,
    * and does not change as finer tiles come in, so nothing needs planting again.)
    */
-  const heights = async (cx, cy) => {
+  const heights = async (cx, cy, zoom = CELL_ZOOM, levels = [15, 13, 11]) => {
     const points = [];
     for (let i = 0; i < HEIGHT_GRID * HEIGHT_GRID; i++) {
       const u = (i % HEIGHT_GRID) / (HEIGHT_GRID - 1);
       const v = Math.floor(i / HEIGHT_GRID) / (HEIGHT_GRID - 1);
-      points.push(Cesium.Cartographic.fromDegrees(lonAt(cx + u, CELL_ZOOM), latAt(cy + v, CELL_ZOOM)));
+      points.push(Cesium.Cartographic.fromDegrees(lonAt(cx + u, zoom), latAt(cy + v, zoom)));
     }
-    for (const level of [15, 13, 11]) {
+    for (const level of levels) {
       try {
         await Cesium.sampleTerrain(viewer.terrainProvider, level, points);
         if (points.every((p) => Number.isFinite(p.height))) return Float32Array.from(points, (p) => p.height);
@@ -548,6 +589,229 @@ export function createTreeLayer(viewer, { enabled = true } = {}) {
     return cell;
   };
 
+  /** Species and size for a tree here: more conifers towards the poles and up mountains, in stands. */
+  const species = (sx, sy, lat, h, broads, spruces, pines) => {
+    const share = Math.min(0.9, Math.max(0.08, (Math.abs(lat) - 38) / 24 + (h - 500) / 1100));
+    const isPine = rand(sx >> 3, sy >> 3, 3) * 0.7 + rand(sx, sy, 3) * 0.3 < share;
+    const kind = !isPine ? broads : rand(sx >> 2, sy >> 2, 7) < 0.25 ? pines : spruces;
+    const radius = (kind === spruces ? 3.3 : kind === pines ? 3.8 : 4.4) * (0.75 + 0.5 * rand(sx, sy, 5));
+    const height = (kind === spruces ? 15 : kind === pines ? 14 : 11.5) * (0.75 + 0.5 * rand(sx, sy, 4));
+    return { kind, radius, height };
+  };
+
+  // Let the page breathe between slices of planting. (A message, not a timer: timers are slowed to once a second in
+  // a background tab, and clamped to 4 ms anyway.)
+  const yieldChannel = new MessageChannel();
+  const yieldQueue = [];
+  yieldChannel.port1.onmessage = () => yieldQueue.shift()?.();
+  const yieldFrame = () =>
+    new Promise((r) => {
+      yieldQueue.push(r);
+      yieldChannel.port2.postMessage(0);
+    });
+  const isTreeAt = (px, size, i) =>
+    Math.abs(px[i] - TREES_RGB[0]) < 8 && Math.abs(px[i + 1] - TREES_RGB[1]) < 8 && Math.abs(px[i + 2] - TREES_RGB[2]) < 8;
+  const coverImage = (w, s, e, n, size) =>
+    loadImage(
+      `${LAND_COVER}?bbox=${w},${s},${e},${n}&bboxSR=4326&imageSR=4326&size=${size},${size}&format=png&interpolation=RSP_NearestNeighbor&f=image`
+    );
+
+  /**
+   * The far forest around (lon0, lat0): planted from the coarse land cover at once (in small slices of time, so no
+   * frame waits for it), its sharp land cover becoming the mask as soon as it arrives.
+   */
+  const buildRegion = async (lon0, lat0) => {
+    const r = { lon0, lat0, chunks: [], trees: 0, appear: 0, mask: null, maskBox: null, dead: false };
+    const cos0 = Math.cos((lat0 * Math.PI) / 180);
+    const halfLon = REGION_HALF_M / (111_320 * cos0);
+    const halfLat = REGION_HALF_M / 110_574;
+    const [w, s, e, n] = [lon0 - halfLon, lat0 - halfLat, lon0 + halfLon, lat0 + halfLat];
+    r.maskBox = new Cesium.Cartesian3(1, REGION_HALF_M, REGION_HALF_M);
+
+    // The sharp map is asked for now and applied whenever it comes.
+    coverImage(w, s, e, n, SHARP_PX)
+      .then((img) => {
+        if (r.dead) return;
+        const px = readPixels(SHARP_PX, (g) => g.drawImage(img, 0, 0));
+        const data = new Uint8Array(SHARP_PX * SHARP_PX); // one byte a pixel (4 MB, not 16)
+        for (let k = 0; k < data.length; k++) data[k] = isTreeAt(px, SHARP_PX, k * 4) ? 255 : 0;
+        r.mask = new Cesium.Texture({
+          context,
+          pixelFormat: Cesium.PixelFormat.LUMINANCE,
+          pixelDatatype: Cesium.PixelDatatype.UNSIGNED_BYTE,
+          source: { width: SHARP_PX, height: SHARP_PX, arrayBufferView: data },
+          sampler: new Cesium.Sampler({
+            minificationFilter: Cesium.TextureMinificationFilter.NEAREST,
+            magnificationFilter: Cesium.TextureMagnificationFilter.NEAREST
+          })
+        });
+      })
+      .catch(() => {}); // without it, the coarse planting stands
+
+    const coarse = await coverImage(w, s, e, n, COARSE_PX);
+    const coarsePx = readPixels(COARSE_PX, (g) => g.drawImage(coarse, 0, 0));
+    let any = false;
+    for (let i = 0; i < coarsePx.length && !any; i += 4) any = isTreeAt(coarsePx, COARSE_PX, i);
+    if (!any || r.dead) return r;
+
+    // Ground: one grid over the region.
+    const G = REGION_HEIGHTS;
+    const points = [];
+    for (let j = 0; j < G; j++) for (let i = 0; i < G; i++) points.push(Cesium.Cartographic.fromDegrees(w + ((e - w) * i) / (G - 1), n - ((n - s) * j) / (G - 1)));
+    let ground = null;
+    for (const level of [13, 12, 11]) {
+      try {
+        await Cesium.sampleTerrain(viewer.terrainProvider, level, points);
+        if (points.every((p) => Number.isFinite(p.height))) {
+          ground = Float32Array.from(points, (p) => p.height);
+          break;
+        }
+      } catch {}
+    }
+    if (!ground || r.dead) return null;
+
+    // Colour: the photo's zoom-12 tiles over the region (a few, cached by the browser).
+    const x0 = Math.floor(tileX(w, PHOTO_ZOOM_FAR));
+    const x1 = Math.floor(tileX(e, PHOTO_ZOOM_FAR));
+    const y0 = Math.floor(tileY(n, PHOTO_ZOOM_FAR));
+    const y1 = Math.floor(tileY(s, PHOTO_ZOOM_FAR));
+    const tw = x1 - x0 + 1;
+    const th = y1 - y0 + 1;
+    const tiles = [];
+    for (let ty = y0; ty <= y1; ty++) for (let tx = x0; tx <= x1; tx++) tiles.push([tx, ty]);
+    const photos = await Promise.all(tiles.map(([tx, ty]) =>
+      loadImage(ESRI_WORLD_IMAGERY_TILES[0].replace('{z}', PHOTO_ZOOM_FAR).replace('{x}', tx).replace('{y}', ty)).catch(() => null)
+    ));
+    const mosaic = new OffscreenCanvas(tw * 256, th * 256);
+    const mg = mosaic.getContext('2d', { willReadFrequently: true });
+    tiles.forEach(([tx, ty], k) => photos[k] && mg.drawImage(photos[k], (tx - x0) * 256, (ty - y0) * 256));
+    const photoPx = mg.getImageData(0, 0, tw * 256, th * 256).data;
+    if (r.dead) return r;
+
+    // Frame: east-north-up at the centre.
+    const centreHeight = ground[(G * G) >> 1];
+    r.matrix = Cesium.Transforms.eastNorthUpToFixedFrame(Cesium.Cartesian3.fromDegrees(lon0, lat0, 0));
+    const toLocal = Cesium.Matrix4.inverseTransformation(r.matrix, new Cesium.Matrix4());
+    const rotation = Cesium.Matrix4.getMatrix3(toLocal, new Cesium.Matrix3());
+    const sunScratch = new Cesium.Cartesian3();
+    const sun = () => {
+      Cesium.Matrix3.multiplyByVector(rotation, context.uniformState.sunPositionWC, sunScratch);
+      return Cesium.Cartesian3.normalize(sunScratch, sunScratch);
+    };
+
+    // A fixed grid on the globe (so a new region keeps the trees the old one had where they overlap): steps in degrees
+    // from the spacing, the east one fixed per degree band of latitude.
+    const stepLat = FAR_SPACING_M / 110_574;
+    const stepLon = FAR_SPACING_M / (111_320 * Math.cos((Math.round(lat0) * Math.PI) / 180));
+    const i0 = Math.floor(w / stepLon);
+    const i1 = Math.ceil(e / stepLon);
+    const j0 = Math.floor(s / stepLat);
+    const j1 = Math.ceil(n / stepLat);
+    const K = REGION_CHUNKS;
+    const lists = Array.from({ length: K * K }, () => ({ broads: [], spruces: [], pines: [] }));
+    const point = new Cesium.Cartesian3();
+    const range2 = FAR_RANGE_M * FAR_RANGE_M;
+    let sliceAt = performance.now();
+    for (let j = j0; j <= j1; j++) {
+      if (performance.now() - sliceAt > 6) {
+        await yieldFrame(); // a little at a time: never a long frame
+        if (r.dead) return r;
+        sliceAt = performance.now();
+      }
+      for (let i = i0; i <= i1; i++) {
+        const lon = (i + 0.1 + 0.8 * rand(i, j, 11)) * stepLon;
+        const lat = (j + 0.1 + 0.8 * rand(i, j, 12)) * stepLat;
+        const u = (lon - w) / (e - w);
+        const v = (n - lat) / (n - s);
+        if (u < 0 || u >= 1 || v < 0 || v >= 1) continue;
+        const ex = (u - 0.5) * 2 * REGION_HALF_M;
+        const ny = (0.5 - v) * 2 * REGION_HALF_M;
+        const d2 = ex * ex + ny * ny;
+        if (d2 > range2) continue; // past the range: faded out anyway
+        // Thinner with distance (a quarter of them at twice FULL_DENSITY_M), the ones kept wider to cover the same ground.
+        const keep = d2 > FULL_DENSITY_M * FULL_DENSITY_M ? (FULL_DENSITY_M * FULL_DENSITY_M) / d2 : 1;
+        if (rand(i, j, 13) > keep) continue;
+        if (!isTreeAt(coarsePx, COARSE_PX, (Math.floor(v * COARSE_PX) * COARSE_PX + Math.floor(u * COARSE_PX)) * 4)) continue;
+        const px = Math.floor((tileX(lon, PHOTO_ZOOM_FAR) - x0) * 256);
+        const py = Math.floor((tileY(lat, PHOTO_ZOOM_FAR) - y0) * 256);
+        const pp = (py * tw * 256 + px) * 4;
+        const [cr, cg, cb] = [photoPx[pp], photoPx[pp + 1], photoPx[pp + 2]];
+        if (cb > cg * 1.25) continue; // water in the photo
+        const gx = u * (G - 1);
+        const gy = v * (G - 1);
+        const xa = Math.min(G - 2, Math.floor(gx));
+        const ya = Math.min(G - 2, Math.floor(gy));
+        const at = (a, b) => ground[b * G + a];
+        const h =
+          (at(xa, ya) * (1 - (gx - xa)) + at(xa + 1, ya) * (gx - xa)) * (1 - (gy - ya)) +
+          (at(xa, ya + 1) * (1 - (gx - xa)) + at(xa + 1, ya + 1) * (gx - xa)) * (gy - ya);
+        Cesium.Cartesian3.fromDegrees(lon, lat, h, undefined, point);
+        Cesium.Matrix4.multiplyByPoint(toLocal, point, point);
+        const list = lists[Math.min(K - 1, Math.floor(v * K)) * K + Math.min(K - 1, Math.floor(u * K))];
+        const { kind, radius, height } = species(i, j, lat, h, list.broads, list.spruces, list.pines);
+        const widen = Math.min(2.2, 1 / Math.sqrt(keep));
+        kind.push(point.x, point.y, point.z - 0.3, radius * 1.35 * widen, height * (0.85 + 0.15 * widen), rand(i, j, 6), cr / 255, cg / 255, cb / 255);
+      }
+    }
+
+    // One buffer per chunk and kind, uploaded one after another.
+    for (let c = 0; c < K * K; c++) {
+      const cu = (c % K) + 0.5;
+      const cv = Math.floor(c / K) + 0.5;
+      const chunk = {
+        region: r,
+        matrix: r.matrix,
+        get sun() {
+          return sun();
+        },
+        sphere: new Cesium.BoundingSphere(
+          Cesium.Matrix4.multiplyByPoint(
+            r.matrix,
+            new Cesium.Cartesian3((cu / K - 0.5) * 2 * REGION_HALF_M, (0.5 - cv / K) * 2 * REGION_HALF_M, centreHeight),
+            new Cesium.Cartesian3()
+          ),
+          (REGION_HALF_M / K) * 1.5 + 300
+        ),
+        get appear() {
+          return r.appear;
+        },
+        commands: [],
+        buffers: []
+      };
+      for (const [data, far] of [[lists[c].broads, 'broadFar'], [lists[c].spruces, 'spruceFar'], [lists[c].pines, 'pineFar']]) {
+        const count = data.length / STRIDE;
+        if (!count) continue;
+        r.trees += count;
+        const instances = Cesium.Buffer.createVertexBuffer({
+          context, typedArray: new Float32Array(data), usage: Cesium.BufferUsage.STATIC_DRAW
+        });
+        instances.vertexArrayDestroyable = false;
+        chunk.commands.push(command(chunk, shared[far], instances, count, false));
+        chunk.buffers.push(instances);
+      }
+      lists[c] = null;
+      if (chunk.commands.length) r.chunks.push(chunk);
+      await yieldFrame();
+      if (r.dead) {
+        releaseRegion(r);
+        return r;
+      }
+    }
+    return r;
+  };
+
+  const releaseRegion = (r) => {
+    if (!r) return;
+    r.dead = true;
+    for (const chunk of r.chunks) {
+      for (const c of chunk.commands) c.vertexArray.destroy();
+      for (const b of chunk.buffers) b.destroy();
+    }
+    r.chunks = [];
+    r.mask?.destroy();
+    r.mask = null;
+  };
+
   const release = (key) => {
     const buffers = cells.get(key)?.buffers ?? [];
     dropCell(key);
@@ -573,7 +837,9 @@ export function createTreeLayer(viewer, { enabled = true } = {}) {
     }
     const above = position.height - ground;
     appearHeight = 1 - Cesium.Math.clamp((above - APPEAR_BELOW_M) / 150, 0, 1);
-    if (appearHeight <= 0) return;
+    farAppearHeight = 1 - Cesium.Math.clamp((above - FAR_APPEAR_BELOW_M) / 300, 0, 1);
+    if (farAppearHeight <= 0) return;
+    shared ??= makeShared();
 
     // Build around a point a little way ahead of the camera, where you are looking.
     const ahead = Math.min(300, above * 1.2 + 80);
@@ -597,13 +863,14 @@ export function createTreeLayer(viewer, { enabled = true } = {}) {
     }
     wanted.sort((a, b) => a.d - b.d);
 
-    for (const { cx, cy } of wanted) {
-      const cell = cells.get(`${cx}/${cy}`);
+    for (const { cx, cy } of appearHeight > 0 ? wanted : []) {
+      const key = `${cx}/${cy}`;
+      const cell = cells.get(key);
       const area = osmArea(cx, cy); // also what asks the server, one area at a time
       if (cell && !cell.hasMapped && area.state === 'ready') cell.stale = true;
-      if ((!cell || cell.stale) && !building) {
-        building = true;
-        shared ??= makeShared();
+      if ((!cell || cell.stale) && building < NEAR_PARALLEL && !pending.has(key)) {
+        building++;
+        pending.add(key);
         build(cx, cy)
           .then((made) => {
             if (!made || viewer.isDestroyed()) return;
@@ -616,7 +883,8 @@ export function createTreeLayer(viewer, { enabled = true } = {}) {
           })
           .catch((e) => console.warn('Trees unavailable here:', e))
           .finally(() => {
-            building = false;
+            building--;
+            pending.delete(key);
           });
       }
       if (cell) {
@@ -629,6 +897,33 @@ export function createTreeLayer(viewer, { enabled = true } = {}) {
     }
     if (cells.size > MAX_CELLS) {
       [...cells.values()].sort((a, b) => a.used - b.used).slice(0, cells.size - MAX_CELLS).forEach((c) => release(c.key));
+    }
+
+    // The far forest: one region around the point ahead, planted again (in the background) once that point has moved.
+    const away = region
+      ? Math.hypot((lon - region.lon0) * 111_320 * Math.cos(carto.latitude), (lat - region.lat0) * 110_574)
+      : Infinity;
+    if (!nextRegion && (!region || away > RECENTRE_M)) {
+      const pending = (nextRegion = { lon0: lon, lat0: lat });
+      buildRegion(lon, lat)
+        .then((made) => {
+          if (nextRegion !== pending || !made || viewer.isDestroyed()) {
+            releaseRegion(made);
+            return;
+          }
+          // Where the two overlap they hold the same trees: the new one takes over at full size.
+          made.appear = region?.appear ?? 0;
+          releaseRegion(region);
+          region = made;
+        })
+        .catch((e) => console.warn('Far trees unavailable here:', e))
+        .finally(() => {
+          if (nextRegion === pending) nextRegion = null;
+        });
+    }
+    if (region) {
+      region.appear = Math.min(1, region.appear + dt * 1.2);
+      for (const chunk of region.chunks) visible.push(...chunk.commands);
     }
   });
 
@@ -652,10 +947,20 @@ export function createTreeLayer(viewer, { enabled = true } = {}) {
       on = !!v;
     },
     /** For checking: how many trees are being drawn. */
-    stats: () => ({ cells: cells.size, building, trees: [...cells.values()].reduce((s, c) => s + c.trees, 0), commands: visible.length }),
+    stats: () => ({
+      cells: cells.size,
+      building,
+      trees: [...cells.values()].reduce((s, c) => s + c.trees, 0),
+      farTrees: region?.trees ?? 0,
+      farMask: !!region?.mask,
+      farPlanting: !!nextRegion,
+      commands: visible.length
+    }),
     destroy() {
       removePre();
       [...cells.keys()].forEach(release);
+      releaseRegion(region);
+      releaseRegion(nextRegion?.chunks ? nextRegion : null);
       scene.primitives.remove(primitive);
     }
   };
