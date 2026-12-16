@@ -400,7 +400,8 @@ export async function initCesiumGlobe(ctx, containerEl, initialView) {
     if (now - lastFpsUpdate > 1000) {
       const fps = Math.round((frameCount * 1000) / (now - lastFpsUpdate));
       if (ctx.elements.fpsMonitor) {
-        ctx.elements.fpsMonitor.textContent = `${fps} FPS`;
+        // Resting on purpose (nothing moves, so frames are drawn on demand): say so, not "1 FPS" in red.
+        ctx.elements.fpsMonitor.textContent = pacing.idle ? 'Idle' : `${fps} FPS`;
         // Color coding for visual feedback
         if (pacing.idle) ctx.elements.fpsMonitor.style.color = 'rgba(200, 210, 230, 0.5)'; // resting on purpose
         else if (fps >= 55) ctx.elements.fpsMonitor.style.color = 'rgba(100, 255, 100, 0.5)';

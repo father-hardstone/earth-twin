@@ -102,6 +102,9 @@ export function addOceanSurface(viewer, opts = {}) {
   };
   let water = 1; // 0..1: is the camera over water (eases, so the 3D waves fade rather than pop)
   let probeAt = 0;
+  let ringAt = 0;
+  let ringBusy = false;
+  let seaTarget = null; // the highest water within the patch's reach (+1 m), once known
   const carto = new Cesium.Cartographic();
 
   /** Is this spot water, by the terrain tile's own water mask? true / false, or null when that is not known. */
@@ -149,9 +152,43 @@ export function addOceanSurface(viewer, opts = {}) {
         const isWater = waterAt(carto);
         if (isWater !== null) {
           const h = scene.globe.getHeight(carto);
-          if (isWater && Number.isFinite(h)) state.seaH = h;
+          if (isWater && Number.isFinite(h) && seaTarget === null) state.seaH = h; // until the ring below has answered
           water = isWater ? 1 : 0;
         }
+      }
+      // The patch must sit on the highest water within its reach: the terrain under the sea is not flat (a shelf at
+      // sea level next to a deeper floor), and anywhere the ground is above the patch, only wave crests show through
+      // with dark holes between them. Sampled in the background (asking the globe directly costs ~3 ms a point).
+      if (height < 4000 && water && !ringBusy && now - ringAt > 1500) {
+        ringAt = now;
+        Cesium.Cartographic.fromCartesian(p, scene.globe.ellipsoid, carto);
+        const pts = [];
+        for (const r of [0, 400, 900, 1400, 1900]) {
+          for (let k = 0; k < (r ? 8 : 1); k++) {
+            const b = (k / 8) * Math.PI * 2;
+            const c = new Cesium.Cartographic(
+              carto.longitude + (r * Math.sin(b)) / (6378137 * Math.max(0.05, Math.cos(carto.latitude))),
+              carto.latitude + (r * Math.cos(b)) / 6378137
+            );
+            if (waterAt(c) === true) pts.push(c);
+          }
+        }
+        if (pts.length) {
+          ringBusy = true;
+          Cesium.sampleTerrain(scene.terrainProvider, 13, pts)
+            .then((res) => {
+              const top = Math.max(...res.map((c) => c.height).filter(Number.isFinite));
+              if (Number.isFinite(top)) seaTarget = top + 1.0; // a metre over it: the finer terrain drawn up close differs
+            })
+            .catch(() => {})
+            .finally(() => {
+              ringBusy = false;
+            });
+        }
+      }
+      if (seaTarget !== null) {
+        const d = seaTarget - state.seaH;
+        state.seaH = Math.abs(d) > 30 ? seaTarget : state.seaH + d * 0.1; // ease small changes, jump big ones
       }
     } else {
       state.seaH = 0;
