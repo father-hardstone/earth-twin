@@ -11,7 +11,7 @@ export function renderAppShell() {
       <div class="landing-scroll-container">
         <header id="landing-header" class="landing-header">
           <div class="header-inner">
-            <h1 class="brand-logo">Twin Earth</h1>
+            <h1 class="brand-logo"><img class="brand-mark" src="/favicon.svg" width="28" height="28" alt="" />Twin Earth</h1>
             <button id="go-to-map-nav" class="btn-primary mini-btn">Go to map</button>
           </div>
         </header>
@@ -177,8 +177,8 @@ export function renderAppShell() {
     <aside id="side-panel" class="panel glass">
       <header class="panel-header">
         <div class="panel-header__title">
-          <span class="panel-header__icon">🌍</span>
-          <h1 id="back-to-landing">Earth Twin</h1>
+          <img class="panel-header__icon" src="/favicon.svg" width="26" height="26" alt="" />
+          <h1 id="back-to-landing">Twin Earth</h1>
         </div>
         <button id="close-controls" class="btn-icon" aria-label="Close panel">
           <svg viewBox="0 0 24 24" width="20" height="20" stroke="currentColor" stroke-width="2" fill="none"><path d="M18 6L6 18M6 6l12 12"/></svg>

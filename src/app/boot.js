@@ -11,10 +11,11 @@ import { applyInteractionWeight } from './interactionWeight.js';
 import { initCesiumGlobe } from './cesiumGlobe.js';
 import { registerTileCache } from './tileCache.js';
 
+// The whole Earth (zoom 0.2 is ~17,000 km away), turned to the side in daylight now.
 const DEFAULT_LANDING_VIEW = {
-  zoom: 2.0,
-  lat: 48.8584,
-  lng: 2.2945,
+  zoom: 0.2,
+  lat: 20,
+  lng: Math.round(((12 - (Date.now() / 3.6e6) % 24) * 15 + 540) % 360 - 180),
   bearing: 0,
   pitch: 0
 };
@@ -33,8 +34,9 @@ function ensureValidMapHash() {
     window.history.replaceState({}, '', `${window.location.pathname}${window.location.search}${safeHash}`);
   };
 
-  const OLD_DEFAULT = '2/48.8584/2.2945/-20/0';
-  if (!hash || hash === OLD_DEFAULT) {
+  // Earlier default views (a close-up of Europe and Africa): links that carry them start on the whole Earth now.
+  const OLD_DEFAULTS = ['2/48.8584/2.2945/-20/0', '2/48.8584/2.2945/0/0'];
+  if (!hash || OLD_DEFAULTS.includes(hash)) {
     applyDefault();
     return;
   }
@@ -67,7 +69,7 @@ function ensureValidMapHash() {
     return;
   }
 
-  const safeHash = `#${clamp(zoom, 0.8, 18.8)}/${clamp(lat, -90, 90)}/${clamp(lng, -180, 180)}/${clamp(
+  const safeHash = `#${clamp(zoom, -1.5, 18.8)}/${clamp(lat, -90, 90)}/${clamp(lng, -180, 180)}/${clamp(
     bearing,
     -180,
     180
@@ -91,12 +93,43 @@ function readViewFromHash() {
   const pitch = parts.length >= 5 ? Number(parts[4]) : DEFAULT_LANDING_VIEW.pitch;
 
   return {
-    zoom: Number.isFinite(zoom) ? clamp(zoom, 0.8, 18.8) : DEFAULT_LANDING_VIEW.zoom,
+    zoom: Number.isFinite(zoom) ? clamp(zoom, -1.5, 18.8) : DEFAULT_LANDING_VIEW.zoom,
     lat: Number.isFinite(lat) ? clamp(lat, -90, 90) : DEFAULT_LANDING_VIEW.lat,
     lng: Number.isFinite(lng) ? clamp(lng, -180, 180) : DEFAULT_LANDING_VIEW.lng,
     bearing: Number.isFinite(bearing) ? clamp(bearing, -180, 180) : DEFAULT_LANDING_VIEW.bearing,
     pitch: Number.isFinite(pitch) ? clamp(pitch, 0, 89.99) : DEFAULT_LANDING_VIEW.pitch
   };
+}
+
+/**
+ * Resolves once the globe has every tile it needs for the current view (Cesium's own count of tiles still to load is 0
+ * and the globe says so for ~1 s in a row), or after MAX_WAIT_MS. Writes the progress into the loader's text.
+ */
+function waitForGlobe(ctx, loaderEl) {
+  const MAX_WAIT_MS = 15000;
+  const STEADY_MS = 1000;
+  const globe = ctx.viewer?.scene?.globe;
+  if (!globe) return Promise.resolve();
+  const label = loaderEl?.querySelector('span');
+  let most = 0;
+  const offProgress = globe.tileLoadProgressEvent.addEventListener((queued) => {
+    most = Math.max(most, queued);
+    if (label && most > 0) label.textContent = `Loading the globe… ${Math.round(100 * (1 - queued / most))}%`;
+  });
+  return new Promise((resolve) => {
+    const start = performance.now();
+    let steadySince = null;
+    const timer = setInterval(() => {
+      const now = performance.now();
+      if (globe.tilesLoaded) steadySince ??= now;
+      else steadySince = null;
+      if ((steadySince !== null && now - steadySince >= STEADY_MS) || now - start > MAX_WAIT_MS) {
+        clearInterval(timer);
+        offProgress();
+        resolve();
+      }
+    }, 100);
+  });
 }
 
 export async function boot() {
@@ -152,10 +185,9 @@ export async function boot() {
 
   applyInteractionWeight(ctx);
 
-  // Cesium continuously renders; treat first render as "ready".
-  map.once('render', () => hideLoader());
-  window.setTimeout(() => hideLoader(), 4000);
-  window.setTimeout(() => hideLoader('Twin Earth is ready.'), 30000);
+  // Ready when the globe's tiles for the first view are all in (steadily, for about a second), not at the first
+  // frame drawn: hiding then showed the globe still filling in. Progress is shown meanwhile; 15 s at most.
+  waitForGlobe(ctx, loaderEl).then(() => hideLoader());
 
   registerMapEvents(ctx);
 

@@ -172,6 +172,15 @@ input {
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
+  /* The words and buttons go first (below), then the picture dissolves into the globe: no ghost text over it. */
+  transition: opacity 0.7s ease 0.25s, visibility 0s linear 0.95s;
+}
+
+.landing-overlay.fade-out > *,
+.landing-overlay.fade-out .landing-header {
+  opacity: 0;
+  transform: translateY(-8px);
+  transition: opacity 0.25s ease, transform 0.25s ease;
 }
 
 /* Landing Page Header (Sticky Navbar) */
@@ -711,9 +720,10 @@ input {
 }
 
 .panel-header__icon {
-  font-size: 1.2rem;
-  line-height: 1;
+  width: 26px;
+  height: 26px;
   flex-shrink: 0;
+  filter: drop-shadow(0 0 6px rgba(111, 183, 255, 0.35));
 }
 
 .panel-header h1 {
@@ -973,7 +983,6 @@ input {
   color: rgba(255, 255, 255, 0.42);
   border-top: 1px solid rgba(255, 255, 255, 0.06);
   background: rgba(0, 0, 0, 0.22);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
 .locations-section {
@@ -1046,6 +1055,9 @@ input {
 
 .map-hud__toolbar {
   display: flex;
+  flex-wrap: wrap; /* never wider than the screen beside the panel button: it wraps instead of covering it */
+  justify-content: flex-end;
+  max-width: calc(100vw - 6.5rem);
   align-items: center;
   gap: 0.35rem;
   padding: 0.3rem;
@@ -1062,9 +1074,10 @@ input {
   justify-content: center;
   padding: 0.35rem 0.55rem;
   border-radius: 8px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 0.65rem;
-  font-weight: 700;
+  font-size: 0.68rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
   color: rgba(255, 255, 255, 0.55);
   background: rgba(255, 255, 255, 0.04);
   border: 1px solid rgba(255, 255, 255, 0.06);
@@ -1647,11 +1660,11 @@ sl-switch::part(control) {
 }
 
 .coords-dms {
-  font-family: ui-monospace, monospace;
-  font-size: 0.75rem;
-  color: var(--sl-color-primary-400);
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+  color: rgba(214, 228, 255, 0.62);
   margin-bottom: 0.75rem;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.01em;
   text-align: center;
 }
 
@@ -1715,18 +1728,19 @@ sl-switch::part(control) {
 .btn-go {
   flex-shrink: 0;
   width: 3.4rem;
-  border: none;
+  border: 1px solid rgba(116, 177, 255, 0.35);
   border-radius: 6px;
-  background: var(--sl-color-primary-600);
-  color: #06121f;
+  background: rgba(116, 177, 255, 0.14);
+  color: #d4e7ff;
   font: 600 0.78rem/1 inherit;
   font-family: inherit;
   cursor: pointer;
-  transition: background 0.2s;
+  transition: background 0.2s, border-color 0.2s;
 }
 
 .btn-go:hover {
-  background: var(--sl-color-primary-500);
+  background: rgba(116, 177, 255, 0.26);
+  border-color: rgba(116, 177, 255, 0.6);
 }
 
 .value-input {
@@ -1879,4 +1893,27 @@ sl-switch::part(control) {
 @keyframes moon-marker-pulse {
   0%, 100% { opacity: 0.55; }
   50% { opacity: 1; }
+}
+
+/* Narrow screens: the frame-rate chip gives its room to the controls. */
+@media (max-width: 760px) {
+  .map-hud__chip {
+    display: none;
+  }
+}
+
+/* The mark beside the name in the landing page header. */
+.brand-logo .brand-mark {
+  width: 28px;
+  height: 28px;
+  margin-right: 0.5rem;
+  vertical-align: -6px;
+  filter: drop-shadow(0 0 8px rgba(111, 183, 255, 0.4));
+}
+
+/* Narrow screens: the open panel fills the screen, so the map controls step aside instead of lying on top of it. */
+@media (max-width: 600px) {
+  body:has(#side-panel:not(.is-hidden)) .map-hud {
+    display: none;
+  }
 }

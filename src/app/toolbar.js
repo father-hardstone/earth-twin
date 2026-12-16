@@ -91,7 +91,8 @@ export function bindToolbar(ctx) {
   holdTilt.addEventListener('sl-change', () => ctx.steering?.set({ holdTilt: holdTilt.checked }));
 
   // ---- moving the view ----
-  const zoomBy = (steps) => ctx.map?.flyTo({ zoom: ctx.map.getZoom() + steps, duration: 0.35 });
+  // Half a zoom level a click (x1.4 nearer or farther): whole levels (x2) jumped from a continent to a dot in six.
+  const zoomBy = (steps) => ctx.map?.flyTo({ zoom: ctx.map.getZoom() + steps * 0.5, duration: 0.45 });
   const faceNorth = () => ctx.map?.flyTo({ bearing: 0, duration: 0.8 });
   const TILTED = 60;
   const toggleTilt = () => ctx.map?.flyTo({ pitch: ctx.map.getPitch() > 5 ? 0 : TILTED, duration: 0.8 });
