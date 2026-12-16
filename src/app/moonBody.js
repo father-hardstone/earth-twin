@@ -201,7 +201,13 @@ export function createMoonBody(viewer) {
       const W = full.width;
       const H = full.height;
       const STRIP = 256;
-      tex = new Cesium.Texture({ context, width: W, height: H, pixelFormat: Cesium.PixelFormat.RGBA, flipY: false, sampler });
+      // Plain filtering while it fills in; the mipmapped sampler once every level is there (below).
+      const filling = new Cesium.Sampler({
+        wrapS: Cesium.TextureWrap.REPEAT,
+        minificationFilter: Cesium.TextureMinificationFilter.LINEAR,
+        magnificationFilter: Cesium.TextureMagnificationFilter.LINEAR
+      });
+      tex = new Cesium.Texture({ context, width: W, height: H, pixelFormat: Cesium.PixelFormat.RGBA, flipY: false, sampler: filling });
       for (let y = 0; y < H; y += STRIP) {
         const h = Math.min(STRIP, H - y);
         const strip = await createImageBitmap(full, 0, y, W, h, { imageOrientation: 'flipY' });
@@ -209,9 +215,31 @@ export function createMoonBody(viewer) {
         strip.close?.();
         await nextFrame();
       }
+      // The smaller versions (mipmaps), each scaled by the browser (off the main thread) and uploaded a frame apart:
+      // generateMipmap on the 8k picture did it all in one call and froze a frame for about a second.
+      const gl = context._gl;
+      let w = W;
+      let h = H;
+      let level = 0;
+      while (w > 1 || h > 1) {
+        w = Math.max(1, w >> 1);
+        h = Math.max(1, h >> 1);
+        level++;
+        const smaller = await createImageBitmap(full, { resizeWidth: w, resizeHeight: h, resizeQuality: 'medium', imageOrientation: 'flipY' });
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, tex._texture);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+        gl.texImage2D(gl.TEXTURE_2D, level, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, smaller); // as level 0 (RGBA8)
+        gl.bindTexture(gl.TEXTURE_2D, null);
+        smaller.close?.();
+        await nextFrame();
+      }
       full.close?.();
+      tex._hasMipmap = true; // (Cesium's own flag: it counts the memory)
+      tex.sampler = sampler;
     }
-    tex.generateMipmap(Cesium.MipmapHint.NICEST);
+    if (level < 2) tex.generateMipmap(Cesium.MipmapHint.NICEST);
     colour.destroy();
     colour = tex;
     colourLevel = level;
