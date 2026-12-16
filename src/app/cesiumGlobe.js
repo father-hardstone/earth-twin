@@ -37,6 +37,7 @@ import { addTerrainFade } from './terrainFade.js';
 import { createRenderPacing } from './renderPacing.js';
 import { addPolarCaps } from './polarCaps.js';
 import { addOceanSurface } from './oceanSurface.js';
+import { addLakes } from './lakes.js';
 
 // Import skybox images to let Vite handle the paths/loading
 import skyPX from '../assets/images/skybox_1/web/px.webp';
@@ -120,7 +121,12 @@ export async function initCesiumGlobe(ctx, containerEl, initialView) {
   // Polar caps (Esri has no imagery past ~85 degrees): NASA VIIRS, faded in under Esri's edge.
   addPolarCaps(viewer);
   const ocean = addOceanSurface(viewer);
-  ctx.setOceanEnabled = (on) => ocean.setEnabled(!!on);
+  viewer.earthTwinWantsTerrain = () => !!ctx.state.terrainEnabled; // (lakes wait for the real terrain)
+  const lakes = addLakes(viewer); // inland water: the terrain's water mask has only the oceans
+  ctx.setOceanEnabled = (on) => {
+    ocean.setEnabled(!!on);
+    lakes.setEnabled(!!on);
+  };
   ctx.setOceanEnabled(ctx.state.waterMaskEnabled);
 
   // Use a resilient render loop: Cesium's default loop stops permanently on a single render error.
