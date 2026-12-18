@@ -168,6 +168,67 @@ export function renderAppShell() {
       </div>
     </div>
 
+    <div id="instruments" class="inst" data-set="ground" aria-label="Instruments">
+      <!-- Ground: the heading in words, above the compass. -->
+      <div id="inst-heading" class="inst__chip" aria-live="off">N 000°</div>
+
+      <!-- Air: artificial horizon, heading tape, height. -->
+      <div id="inst-air" class="inst__panel inst__panel--air" aria-label="Flight instruments">
+        <div class="tape">
+          <div id="inst-tape" class="tape__scale"></div>
+          <div class="tape__caret"></div>
+          <div id="inst-tape-box" class="tape__box">000</div>
+        </div>
+        <div class="air__body">
+          <div class="ball" aria-hidden="true">
+            <canvas id="inst-ball-canvas" class="ball__canvas" width="144" height="144"></canvas>
+            <div class="ball__shade"></div>
+            <div class="ball__plane"></div>
+          </div>
+          <dl class="readouts">
+            <div class="readouts__main"><dt>Height</dt><dd id="inst-alt">–</dd></div>
+            <div><dt id="inst-vs-arrow" class="vs" data-dir="level">Climb</dt><dd id="inst-vs">0 m/s</dd></div>
+            <div><dt>Speed</dt><dd id="inst-speed">–</dd></div>
+            <div class="readouts__small"><dd id="inst-elev">Ground –</dd></div>
+          </dl>
+        </div>
+      </div>
+
+      <!-- Orbit, a body, or in flight between them: one round locator. -->
+      <div id="inst-orbit" class="inst__panel inst__panel--orbit" aria-label="Orientation" data-tip="Click to face north" data-tip-side="left">
+        <div class="orb__text">
+          <div id="inst-orb-title" class="orb__title">Orbit</div>
+          <div id="inst-orb-value" class="orb__value">–</div>
+          <div id="inst-orb-sub" class="orb__sub"></div>
+        </div>
+        <div class="orb__dial" aria-hidden="true">
+          <div id="inst-ring" class="orb__ring"><b>N</b></div>
+          <div class="orb__cross"></div>
+          <i id="inst-sun" class="orb__mark orb__mark--sun" title="Sun"></i>
+          <i id="inst-earth" class="orb__mark orb__mark--earth" title="Earth" hidden></i>
+        </div>
+      </div>
+
+      <!-- Phones: one line. -->
+      <div id="inst-strip" class="inst__strip" role="button" tabindex="0" aria-label="Heading and height: tap to face north">N 000°</div>
+
+      <button id="inst-menu-btn" class="inst__menubtn" type="button" aria-label="Instrument settings" aria-expanded="false" aria-controls="inst-menu">
+        <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true"><circle cx="3" cy="8" r="1.4"/><circle cx="8" cy="8" r="1.4"/><circle cx="13" cy="8" r="1.4"/></svg>
+      </button>
+      <div id="inst-menu" class="inst__menu" role="menu" hidden>
+        <div class="inst__menu-title">Show</div>
+        <button type="button" data-pin="auto" role="menuitemradio">Automatic</button>
+        <button type="button" data-pin="ground" role="menuitemradio">Compass</button>
+        <button type="button" data-pin="air" role="menuitemradio">Flight</button>
+        <button type="button" data-pin="orbit" role="menuitemradio">Orbit</button>
+        <div class="inst__menu-title">Units</div>
+        <div class="inst__menu-pair">
+          <button type="button" data-units="metric" role="menuitemradio">Metric</button>
+          <button type="button" data-units="imperial" role="menuitemradio">Feet, knots</button>
+        </div>
+      </div>
+    </div>
+
     <button id="toggle-controls" class="controls-fab" type="button" aria-label="Open the control panel">
       <svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
         <path fill-rule="evenodd" d="M10.5 1a.5.5 0 0 1 .5.5v4a.5.5 0 0 1-1 0V4H1.5a.5.5 0 0 1 0-1H10V1.5a.5.5 0 0 1 .5-.5M12 3.5a.5.5 0 0 1 .5-.5h2a.5.5 0 0 1 0 1h-2a.5.5 0 0 1-.5-.5m-6.5 2A.5.5 0 0 1 6 6v1.5h8.5a.5.5 0 0 1 0 1H6V10a.5.5 0 0 1-1 0V6a.5.5 0 0 1 .5-.5M1 8a.5.5 0 0 1 .5-.5h2a.5.5 0 0 1 0 1h-2A.5.5 0 0 1 1 8m9.5 2a.5.5 0 0 1 .5.5v4a.5.5 0 0 1-1 0V13H1.5a.5.5 0 0 1 0-1H10v-1.5a.5.5 0 0 1 .5-.5m1.5 2.5a.5.5 0 0 1 .5-.5h2a.5.5 0 0 1 0 1h-2a.5.5 0 0 1-.5-.5"/>

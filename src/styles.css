@@ -1917,3 +1917,575 @@ sl-switch::part(control) {
     display: none;
   }
 }
+
+/* ------------------------------------------------------------------------------------------------ instruments
+ * One set at a time in the bottom-right corner (see instruments.js): the compass on the ground, a flight panel in the
+ * air, a round locator in orbit, at the Moon or the Sun, and on the way between. They cross-fade. */
+.compass-3d {
+  transition: opacity 0.45s ease, transform 0.45s ease;
+}
+
+.compass-3d.is-away {
+  opacity: 0;
+  transform: scale(0.9);
+  pointer-events: none;
+}
+
+.inst {
+  position: absolute;
+  right: 1.5rem;
+  bottom: 1.5rem;
+  width: 16.8rem;
+  height: 9.4rem;
+  z-index: 119;
+  pointer-events: none;
+  color: rgba(228, 238, 255, 0.92);
+  font-variant-numeric: tabular-nums;
+}
+
+.inst > * {
+  pointer-events: auto;
+}
+
+.inst__panel,
+.inst__chip {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  opacity: 0;
+  transform: translateY(6px) scale(0.96);
+  transform-origin: 100% 100%;
+  pointer-events: none;
+  transition: opacity 0.45s ease, transform 0.45s ease;
+}
+
+.inst[data-set="air"] .inst__panel--air,
+.inst[data-set="orbit"] .inst__panel--orbit,
+.inst[data-set="body"] .inst__panel--orbit,
+.inst[data-set="space"] .inst__panel--orbit {
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+}
+
+/* The heading in words, over the compass. */
+.inst__chip {
+  right: 1.9rem;
+  bottom: 7.6rem;
+  padding: 0.2rem 0.65rem;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  background: rgba(7, 14, 24, 0.7);
+  border: 1px solid rgba(173, 197, 255, 0.16);
+  backdrop-filter: blur(10px);
+}
+
+.inst[data-set="ground"] .inst__chip {
+  opacity: 1;
+  transform: none;
+}
+
+.inst__panel {
+  border-radius: 14px;
+  background: rgba(7, 14, 24, 0.78);
+  backdrop-filter: blur(14px);
+  border: 1px solid rgba(173, 197, 255, 0.18);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.38);
+  overflow: hidden;
+}
+
+/* ---- air */
+.inst__panel--air {
+  width: 16.8rem;
+  height: 9.4rem;
+}
+
+.tape {
+  position: relative;
+  height: 1.8rem;
+  overflow: hidden;
+  border-bottom: 1px solid rgba(173, 197, 255, 0.12);
+  background: rgba(255, 255, 255, 0.025);
+  mask: linear-gradient(90deg, transparent, #000 18%, #000 82%, transparent);
+}
+
+.tape__scale {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  height: 100%;
+  width: 0;
+  will-change: transform;
+}
+
+.tape__scale i {
+  position: absolute;
+  top: 0;
+  width: 2rem;
+  height: 100%;
+  margin-left: -1rem;
+  font-style: normal;
+  font-size: 0.62rem;
+  font-weight: 700;
+  line-height: 1;
+  text-align: center;
+  color: rgba(228, 238, 255, 0.82);
+}
+
+/* the tick, under the label */
+.tape__scale i::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: 0.18rem;
+  width: 1px;
+  height: 0.35rem;
+  background: rgba(255, 255, 255, 0.32);
+}
+
+.tape__scale i.is-mid::after {
+  height: 0.5rem;
+  background: rgba(255, 255, 255, 0.5);
+}
+
+.tape__scale i.is-major {
+  padding-top: 0.28rem;
+}
+
+.tape__scale i.is-major::after {
+  height: 0.5rem;
+  background: rgba(255, 255, 255, 0.75);
+}
+
+.tape__scale i.is-north {
+  color: #ff8a8a;
+}
+
+.tape__scale i.is-north::after {
+  background: #ff8a8a;
+}
+
+.tape__caret {
+  position: absolute;
+  left: 50%;
+  bottom: 0;
+  width: 0;
+  height: 0;
+  transform: translateX(-50%);
+  border-left: 5px solid transparent;
+  border-right: 5px solid transparent;
+  border-bottom: 6px solid #9fd0ff;
+}
+
+.tape__box {
+  position: absolute;
+  left: 50%;
+  top: 0.12rem;
+  transform: translateX(-50%);
+  padding: 0 0.4rem;
+  border-radius: 6px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  background: rgba(7, 14, 24, 0.92);
+  border: 1px solid rgba(173, 197, 255, 0.35);
+}
+
+.air__body {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  padding: 0.5rem 0.7rem 0.5rem 0.65rem;
+}
+
+.ball {
+  position: relative;
+  width: 6.2rem;
+  height: 6.2rem;
+  flex: none;
+  border-radius: 50%;
+  overflow: hidden;
+  border: 0;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(173, 197, 255, 0.28);
+}
+
+.ball__canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+/* What makes it a ball and not a disc: a bright highlight where a light would hit it, a falling away of light towards
+   the rim, and a faint ring of reflected light just inside the edge. */
+.ball__shade {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  pointer-events: none;
+  background:
+    radial-gradient(circle at 34% 26%, rgba(255, 255, 255, 0.62) 0, rgba(255, 255, 255, 0.18) 16%, transparent 38%),
+    radial-gradient(circle at 50% 50%, transparent 52%, rgba(2, 8, 24, 0.28) 78%, rgba(2, 8, 24, 0.7) 100%),
+    radial-gradient(circle at 64% 80%, rgba(160, 205, 255, 0.2) 0, transparent 34%);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+}
+
+.ball__plane {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.ball__plane::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 3.4rem;
+  height: 0.22rem;
+  transform: translate(-50%, -50%);
+  background:
+    linear-gradient(#ffd45e, #ffd45e) left / 1.25rem 100% no-repeat,
+    linear-gradient(#ffd45e, #ffd45e) right / 1.25rem 100% no-repeat;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.7));
+}
+
+.ball__plane::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 0.4rem;
+  height: 0.4rem;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: #ffd45e;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.7);
+}
+
+.readouts {
+  margin: 0;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.readouts > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.readouts dt {
+  font-size: 0.62rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: rgba(214, 228, 255, 0.55);
+}
+
+.readouts dd {
+  margin: 0;
+  font-size: 0.82rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.readouts__main dd {
+  font-size: 1.1rem;
+  font-weight: 700;
+  color: #fff;
+}
+
+.readouts__small {
+  justify-content: flex-end !important;
+}
+
+.readouts__small dd {
+  font-size: 0.68rem;
+  font-weight: 500;
+  color: rgba(214, 228, 255, 0.55);
+}
+
+.vs[data-dir="up"]::after {
+  content: ' ▲';
+  color: #8ee6a0;
+}
+
+.vs[data-dir="down"]::after {
+  content: ' ▼';
+  color: #ffb27a;
+}
+
+/* ---- orbit, bodies, and the way between */
+.inst__panel--orbit {
+  width: 13.4rem;
+  height: 7rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  padding: 0.6rem 0.8rem 0.6rem 1rem;
+  cursor: pointer;
+}
+
+.orb__text {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
+.orb__title {
+  font-size: 0.62rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: rgba(214, 228, 255, 0.55);
+}
+
+.orb__value {
+  font-size: 1.2rem;
+  font-weight: 700;
+  line-height: 1.1;
+  color: #fff;
+  white-space: nowrap;
+}
+
+.orb__sub {
+  font-size: 0.68rem;
+  color: rgba(214, 228, 255, 0.6);
+  min-height: 0.9rem;
+}
+
+.orb__dial {
+  position: relative;
+  width: 5.2rem;
+  height: 5.2rem;
+  flex: none;
+  border-radius: 50%;
+  background: radial-gradient(circle at 50% 40%, rgba(60, 100, 170, 0.28), rgba(10, 18, 32, 0.85) 70%);
+  border: 1px solid rgba(173, 197, 255, 0.28);
+  box-shadow: inset 0 0 14px rgba(0, 0, 0, 0.55);
+}
+
+.orb__ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  will-change: transform;
+}
+
+.orb__ring b {
+  position: absolute;
+  left: 50%;
+  top: 0.12rem;
+  transform: translateX(-50%);
+  font-size: 0.62rem;
+  font-weight: 800;
+  color: #ff8a8a;
+}
+
+.orb__ring::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 0.9rem;
+  width: 1px;
+  height: 0.5rem;
+  background: rgba(255, 138, 138, 0.8);
+}
+
+.orb__cross {
+  position: absolute;
+  inset: 0;
+}
+
+.orb__cross::before,
+.orb__cross::after {
+  content: '';
+  position: absolute;
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.orb__cross::before {
+  left: 50%;
+  top: 28%;
+  bottom: 28%;
+  width: 1px;
+}
+
+.orb__cross::after {
+  top: 50%;
+  left: 28%;
+  right: 28%;
+  height: 1px;
+}
+
+.orb__mark {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 0.7rem;
+  height: 0.7rem;
+  margin: -0.35rem 0 0 -0.35rem;
+  border-radius: 50%;
+  transition: opacity 0.2s ease;
+}
+
+.orb__mark--sun {
+  background: radial-gradient(circle, #fff6c4 0 35%, #ffb938 60%, rgba(255, 140, 20, 0) 100%);
+  box-shadow: 0 0 8px 2px rgba(255, 180, 60, 0.55);
+}
+
+.orb__mark--earth {
+  background: radial-gradient(circle at 35% 35%, #9fd8ff, #2f7fd6 55%, #0d2c66);
+  box-shadow: 0 0 6px rgba(120, 190, 255, 0.55);
+}
+
+.orb__mark.is-behind {
+  opacity: 0.4;
+  background: transparent;
+  box-shadow: none;
+  border: 1.5px solid currentColor;
+}
+
+.orb__mark--sun.is-behind {
+  color: #ffb938;
+}
+
+.orb__mark--earth.is-behind {
+  color: #6fb3ff;
+}
+
+/* ---- the strip (phones) and the settings menu */
+.inst__strip {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  display: none;
+  padding: 0.35rem 0.8rem;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  background: rgba(7, 14, 24, 0.78);
+  backdrop-filter: blur(14px);
+  border: 1px solid rgba(173, 197, 255, 0.18);
+  cursor: pointer;
+}
+
+.inst__menubtn {
+  position: absolute;
+  right: 7.3rem; /* beside the compass; each set below moves it to its own edge */
+  bottom: 3.5rem;
+  transition: right 0.3s ease, bottom 0.3s ease, opacity 0.2s ease;
+  width: 1.7rem;
+  height: 1.7rem;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border-radius: 50%;
+  color: rgba(228, 238, 255, 0.7);
+  background: rgba(7, 14, 24, 0.6);
+  border: 1px solid rgba(173, 197, 255, 0.16);
+  backdrop-filter: blur(10px);
+  cursor: pointer;
+  opacity: 0.55;
+}
+
+.inst[data-set="air"] .inst__menubtn {
+  right: 15.2rem;
+  bottom: 0.3rem;
+}
+
+.inst[data-set="orbit"] .inst__menubtn,
+.inst[data-set="body"] .inst__menubtn,
+.inst[data-set="space"] .inst__menubtn {
+  right: 11.9rem;
+  bottom: 0.3rem;
+}
+
+.inst:hover .inst__menubtn,
+.inst__menubtn[aria-expanded="true"] {
+  opacity: 1;
+}
+
+.inst__menu {
+  position: absolute;
+  right: 0;
+  bottom: 10.2rem;
+  width: 10.5rem;
+  padding: 0.4rem;
+  border-radius: 12px;
+  background: rgba(7, 14, 24, 0.92);
+  backdrop-filter: blur(14px);
+  border: 1px solid rgba(173, 197, 255, 0.2);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+}
+
+.inst__menu[hidden] {
+  display: none;
+}
+
+.inst__menu-title {
+  padding: 0.3rem 0.5rem 0.15rem;
+  font-size: 0.6rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: rgba(214, 228, 255, 0.5);
+}
+
+.inst__menu button {
+  display: block;
+  width: 100%;
+  padding: 0.35rem 0.5rem;
+  border: 0;
+  border-radius: 8px;
+  text-align: left;
+  font: inherit;
+  font-size: 0.78rem;
+  color: rgba(228, 238, 255, 0.85);
+  background: transparent;
+  cursor: pointer;
+}
+
+.inst__menu button:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.inst__menu button.is-on {
+  background: rgba(116, 177, 255, 0.2);
+  color: #cfe6ff;
+}
+
+.inst__menu-pair {
+  display: flex;
+  gap: 0.25rem;
+}
+
+.inst__menu-pair button {
+  text-align: center;
+  padding: 0.35rem 0.2rem;
+  font-size: 0.72rem;
+}
+
+@media (max-width: 600px) {
+  .inst {
+    right: 1rem;
+    bottom: 1rem;
+  }
+
+  .inst__panel,
+  .inst__chip,
+  .inst__menubtn,
+  .inst__menu,
+  .compass-3d {
+    display: none !important;
+  }
+
+  .inst__strip {
+    display: block;
+  }
+}
