@@ -38,6 +38,8 @@ import { createRenderPacing } from './renderPacing.js';
 import { addPolarCaps } from './polarCaps.js';
 import { addOceanSurface } from './oceanSurface.js';
 import { addLakes } from './lakes.js';
+import { createInstruments } from './instruments.js';
+import { createLandmarks } from './landmarks.js';
 
 // Import skybox images to let Vite handle the paths/loading
 import skyPX from '../assets/images/skybox_1/web/px.webp';
@@ -213,6 +215,8 @@ export async function initCesiumGlobe(ctx, containerEl, initialView) {
 
   ctx.capture = createCapture(viewer, pacing);
   ctx.trees = createTreeLayer(viewer, { enabled: ctx.state.treesEnabled });
+  ctx.instruments = createInstruments(ctx, viewer); // compass, flight panel, orbit locator: one at a time
+  ctx.landmarks = createLandmarks(viewer, { enabled: ctx.state.buildingsEnabled }); // towers, statues, the pyramids
 
   // Lighting & Sun
   viewer.clock.currentTime = Cesium.JulianDate.now();
@@ -435,6 +439,10 @@ export async function initCesiumGlobe(ctx, containerEl, initialView) {
       }
     } catch (e) {}
 
+    try {
+      ctx.instruments?.update();
+    } catch (e) {}
+
     // Stars are washed out by a daylit sky: hide the starfield when looking through daylit air.
     let daylitSky = false;
     try {
@@ -562,6 +570,8 @@ export async function initCesiumGlobe(ctx, containerEl, initialView) {
     } catch (e) {}
     try {
       surfaceControls.destroy();
+      ctx.instruments?.destroy();
+      ctx.landmarks?.destroy();
     } catch (e) {}
     try {
       pacing.destroy();

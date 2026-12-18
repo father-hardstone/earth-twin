@@ -91,6 +91,18 @@ Done, tested in the local preview:
   dark-theme Go/Find buttons, coordinates and status in the body font.
 - Toolbar wraps instead of covering the panel button; on narrow screens it steps aside while the panel is open.
 
+- Instruments in the bottom-right corner (`src/app/instruments.js`): the compass on the ground, a flight panel in the
+  air (artificial horizon, heading tape, height, ground elevation, climb rate, speed), and one round locator in
+  orbit, at the Moon or the Sun and on the way between (north ring, markers for the Sun and the Earth, height or
+  distance in km / light-seconds / AU). They swap by height with a margin at each boundary, cross-fade, can be
+  pinned and switched to feet and knots from a small menu, and become one line on phones.
+
+- Landmarks (`src/app/landmarks.js`, `landmarkShapes.js`): hand-built Statue of Liberty, Eiffel Tower, the three Giza
+  pyramids and Christ the Redeemer, standing on the terrain; and generic models by type (tower, obelisk, lighthouse,
+  statue, column) at the real height for notable OpenStreetMap things (those with a Wikidata entry), fetched a 20 km
+  tile at a time through the shared Overpass queue and kept a month. Follows the 3D buildings switch.
+- Wave patch no longer draws over land (a land mask from the terrain's water mask): low islands stay dry.
+
 Still to do: landing page that does not run the app (A3/Phase 2.2), Land/zoom long tasks (Phase 3.2), memory caps,
 camera vs buildings, the toolbar's grouping and labels, clouds close up, night cities, rivers.
 

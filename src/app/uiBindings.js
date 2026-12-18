@@ -158,6 +158,7 @@ export function bindUi(ctx, router) {
   elements.buildingsToggle.addEventListener('sl-change', (event) => {
     state.buildingsEnabled = event.target.checked;
     ctx.buildingsLayer?.setVisible?.(state.buildingsEnabled);
+    ctx.landmarks?.setVisible(state.buildingsEnabled);
     ctx.map?.emit?.('cesium-refresh-terrain');
   });
 
