@@ -61,6 +61,7 @@ const VERTEX = `
   out vec3 v_q;
   out vec3 v_up;
   out float v_r;
+  out vec2 v_local;
 
   void main() {
     float r = length(aLocal);
@@ -83,6 +84,7 @@ const VERTEX = `
     v_q = q0;
     v_up = normalize(uU + (uE * aLocal.x + uN * aLocal.y) * (1.0 / ${EARTH_RADIUS_M}.0));
     v_r = r;
+    v_local = aLocal;
     gl_Position = czm_projection * vec4(relEC, 1.0);
   }
 `;
@@ -95,12 +97,26 @@ const FRAGMENT = `
   uniform float uStrength;
   uniform float uChop;
   uniform float uRogue;
+  uniform sampler2D uMask;   // where the terrain's water mask says water (255) or land (0), a square around the patch
+  uniform vec3 uMaskInfo;    // east and north of the patch centre from the mask's centre (m), and its half width (m)
+  uniform float uMaskOn;
+  in vec2 v_local;
   in vec3 v_relEC;
   in vec3 v_q;
   in vec3 v_up;
   in float v_r;
 
   void main() {
+    // Not over land: the patch is a sea surface with crests of its own, and low land (an island a few metres high)
+    // would otherwise be covered by them.
+    float shore = 1.0;
+    if (uMaskOn > 0.5) {
+      vec2 uv = 0.5 + (uMaskInfo.xy + v_local) / (2.0 * uMaskInfo.z);
+      if (uv.x > 0.0 && uv.x < 1.0 && uv.y > 0.0 && uv.y < 1.0) {
+        shore = smoothstep(0.4, 0.8, texture(uMask, uv).r);
+        if (shore < 0.02) discard;
+      }
+    }
     float cell = 0.0355 * max(v_r, 0.5);
     float chopW = uChop * (1.0 - smoothstep(60.0, 450.0, v_r));
     float rogueW = uRogue * (1.0 - smoothstep(250.0, 1300.0, v_r));
@@ -129,7 +145,7 @@ const FRAGMENT = `
     float e = (1.0 - smoothstep(0.55 * uRadius, 0.95 * uRadius, v_r)) * uStrength;
     vec3 rgb = foamCol * foam + s.rgb * (1.0 - foam);
     float a = foam + s.a * (1.0 - foam);
-    out_FragColor = vec4(rgb * e, a * e);   // premultiplied
+    out_FragColor = vec4(rgb * e * shore, a * e * shore);   // premultiplied
   }
 `;
 
@@ -197,7 +213,10 @@ export class OceanPatch {
       uChop: () => this._chop,
       uRogue: () => this._rogue,
       uRadius: () => PATCH_RADIUS_M,
-      uStrength: () => s.patchOn
+      uStrength: () => s.patchOn,
+      uMask: () => s.maskTexture ?? context.defaultTexture,
+      uMaskInfo: () => s.maskInfo,
+      uMaskOn: () => (s.maskTexture ? 1 : 0)
     };
     this._command = new Cesium.DrawCommand({
       vertexArray,

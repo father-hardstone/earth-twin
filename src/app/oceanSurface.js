@@ -98,7 +98,9 @@ export function addOceanSurface(viewer, opts = {}) {
     originMod: new Cesium.Cartesian3(),
     nadir: new Cesium.Cartesian3(),
     patchOn: 0,
-    seaH: 0 // height of the sea surface above the ellipsoid under the camera (m)
+    seaH: 0, // height of the sea surface above the ellipsoid under the camera (m)
+    maskTexture: null, // water (255) and land (0) around the patch, from the terrain's water mask (see buildMask)
+    maskInfo: new Cesium.Cartesian3(0, 0, 1)
   };
   let water = 1; // 0..1: is the camera over water (eases, so the 3D waves fade rather than pop)
   let probeAt = 0;
@@ -126,6 +128,86 @@ export function addOceanSurface(viewer, opts = {}) {
     }
     return null;
   };
+  // ---- land mask for the 3D patch
+  const MASK_N = 512;
+  const MASK_HALF_M = 2200;
+  const MASK_REBUILD_M = 800;
+  const MASK_MAX_AGE_MS = 5000;
+  const maskBytes = new Uint8Array(MASK_N * MASK_N);
+  let mask = null; // { lon, lat, cart, e, n, at }
+  const eastNorth = new Cesium.Matrix4();
+  const column = new Cesium.Cartesian4();
+  const maskDelta = new Cesium.Cartesian3();
+  const buildMask = () => {
+    const tiles = scene.globe._surface?._tilesToRender;
+    if (!tiles?.length) return;
+    const c = Cesium.Cartographic.fromCartesian(state.nadir, scene.globe.ellipsoid);
+    const R = 6378137;
+    const cos0 = Math.max(0.05, Math.cos(c.latitude));
+    const cell = (2 * MASK_HALF_M) / MASK_N;
+    maskBytes.fill(255); // unknown counts as water: the patch is only removed where the mask says land
+    for (const tile of tiles) {
+      const wm = tile.data?.terrainData?._waterMask;
+      if (!wm || !wm.length) continue;
+      const r = tile.rectangle;
+      const i0 = Math.max(0, Math.floor(((r.west - c.longitude) * R * cos0 + MASK_HALF_M) / cell));
+      const i1 = Math.min(MASK_N - 1, Math.floor(((r.east - c.longitude) * R * cos0 + MASK_HALF_M) / cell));
+      const j0 = Math.max(0, Math.floor(((r.south - c.latitude) * R + MASK_HALF_M) / cell));
+      const j1 = Math.min(MASK_N - 1, Math.floor(((r.north - c.latitude) * R + MASK_HALF_M) / cell));
+      if (i1 < i0 || j1 < j0) continue;
+      if (wm.length === 1) {
+        const v = wm[0] > 0 ? 255 : 0;
+        for (let j = j0; j <= j1; j++) maskBytes.fill(v, j * MASK_N + i0, j * MASK_N + i1 + 1);
+        continue;
+      }
+      const n = Math.round(Math.sqrt(wm.length));
+      const w = r.east - r.west;
+      const h = r.north - r.south;
+      for (let j = j0; j <= j1; j++) {
+        const lat = c.latitude + ((j + 0.5) * cell - MASK_HALF_M) / R;
+        const row = Math.min(n - 1, Math.max(0, Math.floor((1 - (lat - r.south) / h) * n))) * n;
+        for (let i = i0; i <= i1; i++) {
+          const lon = c.longitude + ((i + 0.5) * cell - MASK_HALF_M) / (R * cos0);
+          const col = Math.min(n - 1, Math.max(0, Math.floor(((lon - r.west) / w) * n)));
+          const m = wm[row + col];
+          maskBytes[j * MASK_N + i] = m > 127 || m === 1 ? 255 : 0;
+        }
+      }
+    }
+    if (!state.maskTexture) {
+      state.maskTexture = new Cesium.Texture({
+        context: scene.context,
+        width: MASK_N,
+        height: MASK_N,
+        pixelFormat: Cesium.PixelFormat.LUMINANCE,
+        pixelDatatype: Cesium.PixelDatatype.UNSIGNED_BYTE,
+        sampler: new Cesium.Sampler({
+          minificationFilter: Cesium.TextureMinificationFilter.LINEAR,
+          magnificationFilter: Cesium.TextureMagnificationFilter.LINEAR,
+          wrapS: Cesium.TextureWrap.CLAMP_TO_EDGE,
+          wrapT: Cesium.TextureWrap.CLAMP_TO_EDGE
+        })
+      });
+    }
+    state.maskTexture.copyFrom({ source: { width: MASK_N, height: MASK_N, arrayBufferView: maskBytes } });
+    const cart = Cesium.Cartesian3.fromRadians(c.longitude, c.latitude, 0);
+    Cesium.Transforms.eastNorthUpToFixedFrame(cart, scene.globe.ellipsoid, eastNorth);
+    Cesium.Matrix4.getColumn(eastNorth, 0, column);
+    const e = new Cesium.Cartesian3(column.x, column.y, column.z);
+    Cesium.Matrix4.getColumn(eastNorth, 1, column);
+    mask = { cart, e, n: new Cesium.Cartesian3(column.x, column.y, column.z), at: performance.now() };
+  };
+  const updateMask = (now) => {
+    if (!mask) return true;
+    Cesium.Cartesian3.subtract(state.nadir, mask.cart, maskDelta);
+    const east = Cesium.Cartesian3.dot(maskDelta, mask.e);
+    const north = Cesium.Cartesian3.dot(maskDelta, mask.n);
+    state.maskInfo.x = east;
+    state.maskInfo.y = north;
+    state.maskInfo.z = MASK_HALF_M;
+    return Math.hypot(east, north) > MASK_REBUILD_M || now - mask.at > MASK_MAX_AGE_MS;
+  };
+
   const patch = new OceanPatch(state, { waveHeight: opts.waveHeight ?? 2.5, chop: opts.chop ?? 3.0, rogue: opts.rogue ?? 7.0 });
   scene.primitives.add(patch);
 
@@ -194,6 +276,12 @@ export function addOceanSurface(viewer, opts = {}) {
       state.seaH = 0;
       water = 1;
     }
+    if (useMask && height < 4000 && patch.show && updateMask(performance.now())) {
+      try {
+        buildMask();
+        updateMask(performance.now());
+      } catch (e) {}
+    }
     state.patchOn =
       patch.show && scene.mode === Cesium.SceneMode.SCENE3D
         ? (1 - smoothstep01((height - state.seaH - PATCH_FULL_BELOW_M) / (PATCH_GONE_ABOVE_M - PATCH_FULL_BELOW_M))) * (useMask ? water : 1)
@@ -229,6 +317,8 @@ export function addOceanSurface(viewer, opts = {}) {
     },
     destroy() {
       remove();
+      state.maskTexture?.destroy();
+      state.maskTexture = null;
       scene.globe.material = undefined;
       scene.primitives.remove(patch);
     }
